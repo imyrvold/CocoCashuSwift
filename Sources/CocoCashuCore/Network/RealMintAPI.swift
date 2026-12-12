@@ -138,6 +138,7 @@ public struct RealMintAPI: MintAPI, Sendable {
     struct MeltResponse: Decodable {
         let paid: Bool
         let state: String?
+        let isExplicitlyUnpaid: Bool
         let preimage: String?
         let change: [ChangeSig]?
 
@@ -163,11 +164,14 @@ public struct RealMintAPI: MintAPI, Sendable {
             // Legacy mints return `paid: Bool`; modern NUT-05 returns `state: "PAID"`.
             let rawState = (try? c.decode(String.self, forKey: .state))
             state = rawState
-            if let p = try? c.decode(Bool.self, forKey: .paid) {
-                paid = p
-            } else {
-                paid = (rawState?.uppercased() == "PAID")
-            }
+            let legacyPaid = try? c.decode(Bool.self, forKey: .paid)
+            let upper = rawState?.uppercased()
+            paid = (upper == "PAID") || (upper == nil && legacyPaid == true)
+            // "Unpaid" must be stated, never inferred: `state: "UNPAID"`, or a
+            // legacy reply with no `state` at all and `paid: false`. Transitional
+            // mints send `paid: false` TOGETHER with `state: "PENDING"`, so the
+            // state wins whenever it is present.
+            isExplicitlyUnpaid = (upper == "UNPAID") || (upper == nil && legacyPaid == false)
 
             if let p = try? c.decode(String.self, forKey: .preimage) {
                 preimage = p
@@ -339,16 +343,16 @@ public struct RealMintAPI: MintAPI, Sendable {
             "outputs": outputDTOs
         ]
         
-        let r: MeltResponse = try await postJSON(MeltResponse.self, base: mint, path: "/v1/melt/bolt11", anyBody: payload)
+        let r: MeltResponse = try await postJSON(MeltResponse.self, base: mint, path: "/v1/melt/bolt11", anyBody: payload, timeout: Self.meltTimeout)
 
         guard r.paid else {
-            // Distinguish "the payment definitely did not happen" (safe to release
-            // inputs) from "in flight / unknown" (inputs may be spent — must
-            // reconcile, never silently return to spendable).
-            if (r.state ?? "").uppercased() == "PENDING" {
-                throw CashuError.meltPending("Mint reports melt state PENDING")
-            }
-            throw CashuError.meltUnpaid
+            // Only an EXPLICIT "unpaid" proves the payment did not happen and the
+            // inputs are safe to release. A PENDING state, a missing state, or one
+            // this wallet does not recognise is treated as in flight — the inputs
+            // may be spent, so they must be reconciled, never silently returned to
+            // spendable.
+            if r.isExplicitlyUnpaid { throw CashuError.meltUnpaid }
+            throw CashuError.meltPending("Mint reports melt state \(r.state ?? "unknown")")
         }
         // When paid, the inputs are already spent at the mint. Don't fail the whole
         // operation just because a preimage wasn't included (some internal/MPP pays omit it).
@@ -374,7 +378,9 @@ public struct RealMintAPI: MintAPI, Sendable {
         case "PAID":    state = .paid
         case "PENDING": state = .pending
         case "UNPAID":  state = .unpaid
-        default:        state = r.paid ? .paid : .unknown   // legacy `paid: Bool` mints
+        default:
+            // Legacy `paid: Bool` mints, or a state this wallet does not know.
+            state = r.paid ? .paid : (r.isExplicitlyUnpaid ? .unpaid : .unknown)
         }
         let changeSigs: [BlindSignatureDTO]? = r.change?.map { mp in
             BlindSignatureDTO(amount: mp.amount, C_: mp.C_ ?? mp.C, C: mp.C_ ?? mp.C, id: mp.id, dleq: mp.dleq)
@@ -394,7 +400,7 @@ public struct RealMintAPI: MintAPI, Sendable {
         if scheme == "https" { return }
         let host = url.host?.lowercased() ?? ""
         if scheme == "http", host == "localhost" || host == "127.0.0.1" || host == "::1" { return }
-        throw CashuError.network("Refusing insecure mint URL '\(url.absoluteString)' — mints must use https")
+        throw CashuError.insecureMint(url.absoluteString)
     }
 
     /// Build a request URL for `mint` (falling back to this instance's baseURL).
@@ -408,56 +414,73 @@ public struct RealMintAPI: MintAPI, Sendable {
         return comps.url!
     }
 
-    private func getJSON<T: Decodable>(_ type: T.Type, base: URL? = nil, path: String, query: [String: String]? = nil) async throws -> T {
+    /// Default per-request timeout. Mint endpoints answer in well under a second;
+    /// a dead mint should surface as an error quickly, not as a two-minute spinner.
+    static let defaultTimeout: TimeInterval = 15
+    /// The melt request blocks while the mint attempts the Lightning payment.
+    static let meltTimeout: TimeInterval = 120
+
+    /// Error strings end up in UI alerts and logs, so identify the endpoint by
+    /// host+path ONLY — the query string can carry a full BOLT11 invoice
+    /// (checkQuoteStatus uses ?invoice=lnbc…), which would otherwise leak wallet
+    /// activity into every surfaced error message.
+    private static func endpointName(_ url: URL?) -> String {
+        "\(url?.host ?? "?")\(url?.path ?? "")"
+    }
+
+    /// The single place a request leaves the device. Transport failures are
+    /// classified here: "never reached the mint" (safe to release inputs) versus
+    /// "no answer" (the mint may have executed the request).
+    private func perform(_ req: URLRequest) async throws -> (Data, URLResponse) {
+        do {
+            return try await session.data(for: req)
+        } catch {
+            throw CashuError.fromTransport(error, endpoint: Self.endpointName(req.url))
+        }
+    }
+
+    private func getJSON<T: Decodable>(_ type: T.Type, base: URL? = nil, path: String, query: [String: String]? = nil, timeout: TimeInterval = RealMintAPI.defaultTimeout) async throws -> T {
         let url = makeURL(base: base, path: path, query: query)
         try Self.requireSecure(url)
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.timeoutInterval = timeout
 
-        req.timeoutInterval = 120
-
-        let (data, resp) = try await session.data(for: req)
+        let (data, resp) = try await perform(req)
         try ensureOK(resp, url: url, data: data)
         return try decodeJSON(T.self, data: data)
     }
 
-    private func postJSON<T: Decodable>(_ type: T.Type, base: URL? = nil, path: String, body: [String: Any]) async throws -> T {
-        try await postJSON(type, base: base, path: path, anyBody: body)
+    private func postJSON<T: Decodable>(_ type: T.Type, base: URL? = nil, path: String, body: [String: Any], timeout: TimeInterval = RealMintAPI.defaultTimeout) async throws -> T {
+        try await postJSON(type, base: base, path: path, anyBody: body, timeout: timeout)
     }
 
-    private func postJSON<T: Decodable>(_ type: T.Type, base: URL? = nil, path: String, anyBody: [String: Any]) async throws -> T {
+    private func postJSON<T: Decodable>(_ type: T.Type, base: URL? = nil, path: String, anyBody: [String: Any], timeout: TimeInterval = RealMintAPI.defaultTimeout) async throws -> T {
         let url = makeURL(base: base, path: path)
         try Self.requireSecure(url)
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        // FIX: Increase timeout to 120s for Lightning payments
-        req.timeoutInterval = 120
+        req.timeoutInterval = timeout
 
         req.httpBody = try JSONSerialization.data(withJSONObject: anyBody, options: [])
-        let (data, resp) = try await session.data(for: req)
+        let (data, resp) = try await perform(req)
         try ensureOK(resp, url: url, data: data)
 
         return try decodeJSON(T.self, data: data)
     }
-    
+
+    /// Non-2xx replies become typed errors: 4xx is a definitive refusal carrying
+    /// the mint's NUT error code; anything else is "no usable answer".
     private func ensureOK(_ resp: URLResponse, url: URL, data: Data) throws {
-        // Error strings end up in UI alerts and logs, so identify the endpoint by
-        // host+path ONLY — the query string can carry a full BOLT11 invoice
-        // (checkQuoteStatus uses ?invoice=lnbc…), which would otherwise leak
-        // wallet activity into every surfaced error message.
-        let endpoint = "\(url.host ?? "?")\(url.path)"
+        let endpoint = Self.endpointName(url)
         guard let http = resp as? HTTPURLResponse else {
-            throw CashuError.network("No HTTPURLResponse for \(endpoint)")
+            throw CashuError.noResponse("Not an HTTP response from \(endpoint)")
         }
         guard (200..<300).contains(http.statusCode) else {
-            let msg = HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
-            let body = String(data: data, encoding: .utf8) ?? "<binary>"
-            let snippet = body.prefix(280)
-            throw CashuError.network("HTTP \(http.statusCode) (\(msg)) for \(endpoint) — body: \(snippet)")
+            throw CashuError.fromHTTP(status: http.statusCode, body: data, endpoint: endpoint)
         }
     }
     
@@ -472,7 +495,8 @@ public struct RealMintAPI: MintAPI, Sendable {
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, resp) = try await session.data(for: req)
+        req.timeoutInterval = Self.defaultTimeout
+        let (data, resp) = try await perform(req)
         try ensureOK(resp, url: url, data: data)
         return data
     }
@@ -779,13 +803,9 @@ public struct RealMintAPI: MintAPI, Sendable {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await session.data(for: request)
-
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            let errorMsg = String(data: data, encoding: .utf8) ?? "Unknown"
-            cocoLog("⚠️ Restore Failed: \(errorMsg)")
-            throw CashuError.network("Restore failed with status: \((response as? HTTPURLResponse)?.statusCode ?? 0)")
-        }
+        request.timeoutInterval = Self.defaultTimeout
+        let (data, response) = try await perform(request)
+        try ensureOK(response, url: url, data: data)
 
         // Response: { "outputs": [ {amount,B_,id}, ... ], "promises"/"signatures": [ {amount,C_}, ... ] }
         // `outputs[i]` and the i-th signature correspond; we echo B_ back so the
@@ -831,11 +851,9 @@ public struct RealMintAPI: MintAPI, Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["Ys": ys])
 
-        let (data, response) = try await session.data(for: request)
-
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw CashuError.network("Checkstate failed with status: \((response as? HTTPURLResponse)?.statusCode ?? 0)")
-        }
+        request.timeoutInterval = Self.defaultTimeout
+        let (data, response) = try await perform(request)
+        try ensureOK(response, url: url, data: data)
 
         struct CheckResponse: Decodable {
             let states: [CheckStateDTO]
@@ -867,8 +885,8 @@ public struct RealMintAPI: MintAPI, Sendable {
         request.timeoutInterval = 10 // Fast timeout for checks
         
         do {
-            let (data, response) = try await session.data(for: request)
-            
+            let (data, response) = try await perform(request)
+
             if let http = response as? HTTPURLResponse, http.statusCode == 200 {
                 let r = try JSONDecoder().decode(KeysetsResponse.self, from: data)
                 return r.keysets.map { $0.id }
@@ -892,11 +910,8 @@ public struct RealMintAPI: MintAPI, Sendable {
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
         
-        let (data, response) = try await session.data(for: request)
-        
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw CashuError.network("Could not fetch keys for ID \(id)")
-        }
+        let (data, response) = try await perform(request)
+        try ensureOK(response, url: url, data: data)
         
         // 2. Decode Response (NUT-01 format)
         struct KeysResponse: Decodable {

@@ -60,30 +60,6 @@ public actor ProofService {
     if let m = proofsToAdd.first?.mint { events.emit(.proofsUpdated(mint: m)) }
   }
 
-  public func spend(amount: Int64, from mint: MintURL) async throws {
-    // 1) Pick largest-first unspent proofs to cover the amount
-    var total: Int64 = 0
-    let unspent = try await proofs.fetchUnspent(mint: mint).sorted { $0.amount > $1.amount }
-    var toUse: [Proof] = []
-    for p in unspent where total < amount {
-      toUse.append(p)
-      total += p.amount
-    }
-    guard total >= amount else { throw CashuError.insufficientFunds }
-
-    // 2) Mark selected proofs as spent
-    try await proofs.updateState(ids: toUse.map(\.id), to: .spent)
-    events.emit(.proofsUpdated(mint: mint))
-
-    // 3) Create local change proof if needed (total - amount)
-    let change = total - amount
-    if change > 0 {
-      let changeProof = Proof(amount: change, mint: mint, secret: Data(), C: "", keysetId: "")
-      try await proofs.insert(changeProof)
-      events.emit(.proofsUpdated(mint: mint))
-    }
-  }
-    
     public func remove(_ proofsToRemove: [Proof]) async throws {
         try await proofs.delete(ids: proofsToRemove.map(\.id))
     }

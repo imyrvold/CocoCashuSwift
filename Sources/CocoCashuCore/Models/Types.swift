@@ -194,7 +194,12 @@ public struct ProofDTO: Codable, Sendable {
 public struct CheckStateDTO: Decodable, Sendable {
     public let Y: String
     public let state: CoinState
-    
+
+    public init(Y: String, state: CoinState) {
+        self.Y = Y
+        self.state = state
+    }
+
     public enum CoinState: String, Decodable, Sendable {
         case spent = "SPENT"
         case unspent = "UNSPENT"

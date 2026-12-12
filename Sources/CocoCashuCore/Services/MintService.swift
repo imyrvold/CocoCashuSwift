@@ -134,6 +134,12 @@ public actor MintService {
         } catch CashuError.meltUnpaid {
             try? await proofs.unreserve(inputs.map(\.id), mint: mint)
             throw CashuError.meltUnpaid
+        } catch where error.provesRequestNotExecuted {
+            // The mint refused the melt outright, or the request never reached it.
+            // Nothing was executed, so release the inputs now instead of polling a
+            // quote that was never started.
+            try? await proofs.unreserve(inputs.map(\.id), mint: mint)
+            throw error
         } catch {
             // PENDING, timeout, or decode failure — the payment may be in flight.
             // Fall through to polling the melt quote to resolve it in-session.
@@ -294,14 +300,19 @@ public actor MintService {
             throw error
         }
 
-        // PHASE B — Submit the swap. Once the request is out, the mint may have
-        // consumed the inputs even without a clean response, so an error here parks
-        // them `.pending` for NUT-07 reconciliation — NOT back to spendable (risking
-        // double-spend) and NOT stranded `.reserved` forever (the old bug: this
-        // block had no catch at all).
+        // PHASE B — Submit the swap. Two kinds of failure:
+        //  • The mint refused, or the request never reached it: nothing was
+        //    executed, so the inputs are released straight away (an offline send
+        //    must not hide funds until the next launch).
+        //  • Anything else (timeout, dropped connection, 5xx, unreadable reply):
+        //    the mint may have consumed the inputs, so they are parked `.pending`
+        //    for NUT-07 reconciliation — never returned to spendable.
         let signatures: [BlindSignatureDTO]
         do {
             signatures = try await api.swap(mint: mint, inputs: inputs, outputs: allOutputs)
+        } catch where error.provesRequestNotExecuted {
+            try? await proofs.unreserve(inputs.map(\.id), mint: mint)
+            throw error
         } catch {
             try? await proofs.markPending(inputs.map(\.id), mint: mint)
             throw error
@@ -339,63 +350,5 @@ public actor MintService {
         ))
 
         return try TokenHelper.serialize(tokenProofs, mint: mint, memo: memo, version: tokenVersion)
-    }
-
-    /// Swaps specific proofs for a target amount (to send) + change.
-    /// Returns: (change: [Proof], token: String)
-    /// - change: The proofs you keep (put back in wallet).
-    /// - token: The serialized token string you give to the recipient.
-    public func swap(proofs inputProofs: [Proof], amount: Int64, mint: MintURL, tokenVersion: TokenVersion = .v3) async throws -> (change: [Proof], token: String) {
-        
-        // 1. Calculate Input Total
-        let totalInput = inputProofs.map(\.amount).reduce(0, +)
-
-        // NUT-02: Calculate fee dynamically based on keyset fee info — from the
-        // mint whose proofs we are swapping, not the default mint.
-        let keyset = try await api.fetchKeyset(mint: mint)
-        let fee = keyset.calculateFee(forInputCount: inputProofs.count)
-        
-        // 2. Calculate Change
-        // We must subtract the fee from the available money.
-        let changeAmount = totalInput - amount - fee
-        
-        guard changeAmount >= 0 else {
-            // If this happens, it means we don't have enough input to cover Amount + Fee.
-            throw CashuError.insufficientFunds
-        }
-        
-        // 3. Plan Outputs
-        // A. The Token for the recipient
-        let tokenParts = try await blinding.planOutputs(amount: amount, mint: mint)
-        
-        // B. The Change for us (only if > 0)
-        let changeParts = (changeAmount > 0) ? try await blinding.planOutputs(amount: changeAmount, mint: mint) : []
-        
-        // ... (Rest of the function remains exactly the same) ...
-        
-        let allParts = tokenParts + changeParts
-        let allBlinded = try await blinding.blind(parts: allParts, mint: mint)
-        let signatures = try await api.swap(mint: mint, inputs: inputProofs, outputs: allBlinded)
-        let allProofs = try await blinding.unblind(signatures: signatures, for: allBlinded, mint: mint)
-        
-        // ... (Splitting and Serialization logic) ...
-        
-        // Ensure we handle the case where changeParts is empty
-        guard allProofs.count == allParts.count else {
-            throw CashuError.protocolError("Swap returned wrong number of proofs")
-        }
-        
-        let tokenCount = tokenParts.count
-        let tokenProofs = Array(allProofs.prefix(tokenCount))
-        let changeProofs = Array(allProofs.suffix(from: tokenCount))
-        
-        try await self.proofs.addNew(changeProofs)
-        try await self.proofs.remove(inputProofs)
-
-        await history.add(CashuTransaction(type: .sendEcash, amount: amount, fee: fee, memo: "Sent Ecash", status: .success))
-
-        let tokenString = try TokenHelper.serialize(tokenProofs, mint: mint, version: tokenVersion)
-
-        return (change: changeProofs, token: tokenString)
     }
 }

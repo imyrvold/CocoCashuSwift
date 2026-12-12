@@ -3,7 +3,13 @@ import Foundation
 public actor WalletRestorationService {
     private let manager: CashuManager
     private let batchSize = 20 // Smaller batch size because we multiply by denominations
-    
+
+    /// Consecutive 20-index batches with no signature from the mint before a
+    /// keyset's scan ends (a gap limit of 60 unused indices).
+    static let gapLimitBatches = 3
+    /// Upper bound on indices scanned per keyset; see the loop for why it exists.
+    static let maxScanIndex: UInt32 = 100_000
+
     public init(manager: CashuManager) {
         self.manager = manager
     }
@@ -53,9 +59,16 @@ public actor WalletRestorationService {
             var maxSignedIndex: Int64 = -1
 
             do {
-            while emptyBatches < 3 {
-                if currentIndex > 100 { break } // Safety limit
-                
+            while emptyBatches < Self.gapLimitBatches {
+                // Anti-hang bound only (a mint that "signs" every index it is asked
+                // about would otherwise keep the scan running forever). It is far
+                // above any real wallet's usage; the previous bound of 100 silently
+                // truncated every restore at index 119.
+                if currentIndex >= Self.maxScanIndex {
+                    cocoLog("⚠️ RESTORE: keyset \(kId) hit the scan bound at index \(currentIndex)")
+                    break
+                }
+
                 cocoLog("   Scanning indices \(currentIndex)-\(currentIndex+20)...")
                 
                 let indices = (0..<20).map { currentIndex + UInt32($0) }
@@ -96,9 +109,11 @@ public actor WalletRestorationService {
                 // matched secret index 0 (attemptUnblind succeeds for any well-formed
                 // pair) and produced duplicate, unspendable proofs.
                 var proofs: [Proof] = []
+                var matchedAny = false
                 for (i, sig) in signatures.enumerated() {
                     guard i < echoedOutputs.count else { break }
                     guard let (secret, r) = secretByB[echoedOutputs[i].B_] else { continue }
+                    matchedAny = true
                     if let idx = indexByB[echoedOutputs[i].B_] {
                         maxSignedIndex = max(maxSignedIndex, Int64(idx))
                     }
@@ -116,21 +131,21 @@ public actor WalletRestorationService {
                     }
                 }
                 
+                // The gap counts batches the mint never SIGNED anything in. A batch
+                // whose proofs are all already spent is still a used stretch of the
+                // derivation path — treating it as empty (the old behaviour) ended
+                // the scan after 60 spent indices and left later funds unfound and
+                // the counter too low.
+                if matchedAny { emptyBatches = 0 } else { emptyBatches += 1 }
+
                 if !proofs.isEmpty {
-                    // Soft-fail verify (Keep existing logic)
                     let verified = try await verifyUnspent(proofs: proofs, mint: mintURL)
-                    
                     if !verified.isEmpty {
                         try await manager.proofService.addNew(verified)
                         totalRestored += verified.count
-                        emptyBatches = 0
-                    } else {
-                        emptyBatches += 1
                     }
-                } else {
-                    emptyBatches += 1
                 }
-                
+
                 currentIndex += 20
             }
             } catch {

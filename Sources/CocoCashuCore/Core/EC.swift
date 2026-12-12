@@ -8,11 +8,23 @@ import secp256k1_bindings
 
 enum ECError: Error { case context, parsePubKey, serializePubKey, invalidScalar, combineFailed }
 
+/// One process-wide secp256k1 context, created on first use and never destroyed.
+///
+/// Building a context precomputes multiplication tables, which is by far the most
+/// expensive step here. The previous code built and destroyed one for EVERY call
+/// (several per proof, and once per attempt inside hash_to_curve), which made
+/// blinding, unblinding and restore scans orders of magnitude slower than the
+/// maths itself.
+///
+/// Sharing is safe: every libsecp256k1 function used in this file takes the
+/// context as `const` and may be called concurrently from any thread once the
+/// context exists. The context is never mutated after creation (no
+/// `context_randomize`), which matches the previous behaviour.
+nonisolated(unsafe) private let sharedContext: OpaquePointer? =
+  secp256k1_context_create(UInt32(SECP256K1_CONTEXT_SIGN | SECP256K1_CONTEXT_VERIFY))
+
 @inline(__always) private func withContext<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
-  guard let ctx = secp256k1_context_create(UInt32(SECP256K1_CONTEXT_SIGN | SECP256K1_CONTEXT_VERIFY)) else {
-    throw ECError.context
-  }
-  defer { secp256k1_context_destroy(ctx) }
+  guard let ctx = sharedContext else { throw ECError.context }
   return try body(ctx)
 }
 

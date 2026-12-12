@@ -206,6 +206,9 @@ public final class MintCoordinator {
     /// True when the mint rejects our *outputs* as already-signed or pending
     /// (NUT-13 index reuse), which a fresh re-derivation can recover from.
     private static func isOutputCollision(_ error: Error) -> Bool {
+        // Prefer the mint's typed NUT error code; the text match below is only a
+        // fallback for mints that omit `code` from the error body.
+        if let code = error.mintErrorCode { return code == 11004 || code == 10002 }
         let s = String(describing: error).lowercased()
         return s.contains("11004")               // outputs are pending
             || s.contains("10002")               // blinded message already signed
