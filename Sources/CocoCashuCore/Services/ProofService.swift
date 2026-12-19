@@ -17,18 +17,14 @@ public actor ProofService {
   /// The timeout must exceed the longest possible network operation (melt requests
   /// run up to 120s) with margin — an in-flight operation whose reservation expires
   /// would have its inputs released and double-spendable by a concurrent operation.
+  ///
+  /// Selection and reservation happen in one repository call. Doing them as two
+  /// awaited steps (the old code) let two operations running at the same time
+  /// both pick the same proofs.
   public func reserve(amount: Int64, mint: MintURL, timeout: TimeInterval = 300) async throws -> [Proof] {
-    var total: Int64 = 0
-    let unspent = try await proofs.fetchUnspent(mint: mint).sorted { $0.amount > $1.amount }
-    var toUse: [Proof] = []
-    for p in unspent where total < amount {
-      toUse.append(p); total += p.amount
-    }
-    guard total >= amount else { throw CashuError.insufficientFunds }
-    let until = Date(timeIntervalSinceNow: timeout)
-    try await proofs.reserve(ids: toUse.map(\.id), until: until)
+    let reserved = try await proofs.reserve(amount: amount, mint: mint, until: Date(timeIntervalSinceNow: timeout))
     events.emit(.proofsUpdated(mint: mint))
-    return toUse
+    return reserved
   }
 
   public func markSpent(_ ids: [ProofId], mint: MintURL) async throws {
@@ -64,7 +60,9 @@ public actor ProofService {
         try await proofs.delete(ids: proofsToRemove.map(\.id))
     }
     
-    /// Unreserves proofs, making them available for spending again immediately.
+    /// Release proofs back to spendable. Only proofs that are currently reserved
+    /// or pending are affected: a proof already marked spent stays spent, so a
+    /// late or mistaken release can never put spent money back in the balance.
       public func unreserve(_ ids: [ProofId], mint: MintURL) async throws {
         try await proofs.updateState(ids: ids, to: .unspent)
         events.emit(.proofsUpdated(mint: mint))

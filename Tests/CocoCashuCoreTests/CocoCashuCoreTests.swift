@@ -68,7 +68,7 @@ final class CocoCashuCoreTests: XCTestCase {
     let repo = FileProofRepository(url: url)
     let p = makeProof(16, c: "02ee")
     try await repo.insert(p)
-    try await repo.reserve(ids: [p.id], until: Date().addingTimeInterval(300))
+    _ = try await repo.reserve(amount: 16, mint: p.mint, until: Date().addingTimeInterval(300))
 
     let reopened = FileProofRepository(url: url)
     let unspent = try await reopened.fetchUnspent(mint: nil)

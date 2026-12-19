@@ -30,7 +30,8 @@ public actor InMemoryDepositRepository: DepositRepository {
 public actor FileDepositRepository: DepositRepository {
     private let url: URL
     private var store: [String: Deposit] = [:]
-    private var loadError: Error?
+    /// Why the deposits file could not be loaded, or nil.
+    public nonisolated let loadFailure: String?
 
     public init(url: URL) {
         self.url = url
@@ -38,10 +39,11 @@ public actor FileDepositRepository: DepositRepository {
             let data = try Data(contentsOf: url)
             let deposits = try Self.decoder.decode([Deposit].self, from: data)
             store = Dictionary(deposits.map { ($0.quoteId, $0) }, uniquingKeysWith: { _, latest in latest })
+            loadFailure = nil
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            // First run: nothing saved yet.
+            loadFailure = nil   // first run: nothing saved yet
         } catch {
-            loadError = error
+            loadFailure = error.localizedDescription
         }
     }
 
@@ -58,8 +60,8 @@ public actor FileDepositRepository: DepositRepository {
     }()
 
     private func requireLoaded() throws {
-        if let loadError {
-            throw CashuError.protocolError("The deposits file could not be read (\(loadError.localizedDescription)). It has been left untouched.")
+        if let loadFailure {
+            throw CashuError.storage("The deposits file could not be read (\(loadFailure)). It has been left untouched.")
         }
     }
 

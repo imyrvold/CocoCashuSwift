@@ -8,9 +8,11 @@ import CocoCashuCore
 /// launch-time NUT-07 reconciliation across all mints.
 public enum CashuWalletFactory {
 
-    /// Errors here mean the SEED could not be safely established (keychain
-    /// unreadable, entropy failure). Callers must fail closed — proceeding
-    /// would risk generating a new seed over the real one.
+    /// Throws when the wallet cannot be opened safely: the SEED could not be
+    /// established (keychain unreadable, entropy failure), or a wallet file
+    /// exists but is unreadable (`WalletStorageError`). Callers must fail closed
+    /// — show the error and let the user retry — never proceed with a new seed
+    /// or an empty store.
     @MainActor
     public static func makeWallet(
         defaultMint: URL,
@@ -27,6 +29,19 @@ public enum CashuWalletFactory {
         // deterministic secrets are never reused and minted proofs stay
         // restorable from the seed.
         let counterRepo = FileCounterRepository(url: storage.countersURL)
+
+        // Stop here if any of them could not be read. Carrying on would show an
+        // empty wallet and overwrite the proofs, or restart the counters at zero
+        // and re-derive secrets the mints have already signed.
+        if let reason = proofRepo.loadFailure {
+            throw WalletStorageError.unreadable(file: storage.proofsURL, reason: reason)
+        }
+        if let reason = counterRepo.loadFailure {
+            throw WalletStorageError.unreadable(file: storage.countersURL, reason: reason)
+        }
+        if let reason = depositRepo.loadFailure {
+            throw WalletStorageError.unreadable(file: storage.depositsURL, reason: reason)
+        }
 
         let api = RealMintAPI(baseURL: defaultMint)
 
@@ -67,6 +82,15 @@ public enum CashuWalletFactory {
         // mint that holds them. Best-effort: unreachable mints leave their
         // proofs pending for a later pass.
         await manager.registerMint(defaultMint)
+
+        // A damaged proofs or counters file was set aside: rebuild from the seed
+        // before anything else derives a secret. The marker is removed only when
+        // every mint was scanned, so an unreachable mint is retried next launch.
+        if storage.needsScan {
+            let outcomes = await manager.scanAllMints()
+            if outcomes.allSatisfy({ $0.errorDescription == nil }) { storage.clearNeedsScan() }
+        }
+
         await manager.reconcileAllPending()
         // Finish any deposit whose invoice was paid while the app was closed.
         await manager.deposits.resumeAll()

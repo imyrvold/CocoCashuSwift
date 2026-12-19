@@ -36,6 +36,37 @@ public struct WalletStorage: Sendable {
         return WalletStorage(directory: base.appendingPathComponent("CocoCashuWallet", isDirectory: true))
     }
 
+    // MARK: - Damaged files
+
+    /// Marker left when a damaged proofs or counters file was set aside: the next
+    /// launch must scan the mints from the seed before the wallet is used, to
+    /// restore the proofs and move the derivation counters past every index the
+    /// mints have already signed.
+    public var needsScanURL: URL { directory.appendingPathComponent("needs-scan") }
+
+    public var needsScan: Bool { FileManager.default.fileExists(atPath: needsScanURL.path) }
+
+    public func clearNeedsScan() {
+        try? FileManager.default.removeItem(at: needsScanURL)
+    }
+
+    /// Move an unreadable wallet file out of the way, keeping it (renamed with a
+    /// `.damaged-<timestamp>` suffix) so nothing is destroyed. Setting aside the
+    /// proofs or counters file also leaves the needs-scan marker. Returns where
+    /// the file went.
+    @discardableResult
+    public func setAside(_ file: URL) throws -> URL {
+        let stamp = Int(Date().timeIntervalSince1970)
+        let destination = file.deletingLastPathComponent()
+            .appendingPathComponent("\(file.lastPathComponent).damaged-\(stamp)")
+        try FileManager.default.moveItem(at: file, to: destination)
+        if file.lastPathComponent == proofsURL.lastPathComponent
+            || file.lastPathComponent == countersURL.lastPathComponent {
+            try Data().write(to: needsScanURL, options: [.atomic])
+        }
+        return destination
+    }
+
     // MARK: - Resets
 
     /// Remove stored proofs only. Keeps the seed and the NUT-13 counter, so

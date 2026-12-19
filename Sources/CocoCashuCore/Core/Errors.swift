@@ -28,6 +28,8 @@ public enum CashuError: Error, LocalizedError {
   case noResponse(String)
   /// Refused locally before sending: the mint URL is not HTTPS.
   case insecureMint(String)
+  /// The wallet's own files could not be read or written.
+  case storage(String)
 
     public var errorDescription: String? {
         switch self {
@@ -46,6 +48,7 @@ public enum CashuError: Error, LocalizedError {
         case .mintUnreachable(let msg): return "Could not reach the mint: \(msg)"
         case .noResponse(let msg): return "No answer from the mint: \(msg)"
         case .insecureMint(let url): return "Refusing insecure mint URL '\(url)' — mints must use https."
+        case .storage(let msg): return msg
         }
     }
 

@@ -7,8 +7,14 @@ public protocol ProofRepository: Sendable {
   func fetchUnspent(mint: MintURL?) async throws -> [Proof]
   func fetchPending(mint: MintURL?) async throws -> [Proof]
   func fetchReserved(mint: MintURL?) async throws -> [Proof]
+  /// Move proofs to `state` where the state rules allow it (see `ProofStore`):
+  /// a spent proof never changes, and only reserved or pending proofs can be
+  /// released to unspent. Proofs the rules exclude are left as they are.
   func updateState(ids: [ProofId], to state: ProofState) async throws
-  func reserve(ids: [ProofId], until: Date) async throws
+  /// Select unspent proofs at `mint` covering `amount` and mark them reserved in
+  /// ONE step, so two concurrent operations can never be handed the same proof.
+  /// Throws `CashuError.insufficientFunds` when the unspent proofs fall short.
+  func reserve(amount: Int64, mint: MintURL, until: Date) async throws -> [Proof]
   func delete(ids: [ProofId]) async throws
 }
 

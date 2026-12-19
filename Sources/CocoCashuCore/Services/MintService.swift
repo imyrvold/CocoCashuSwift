@@ -174,7 +174,15 @@ public actor MintService {
         // PHASE C — Payment settled PAID, so the inputs ARE spent. Finalize that
         // first; only then attempt change recovery. A change-processing failure must
         // never resurrect the spent inputs, so it is caught and logged, not thrown.
-        try await proofs.markSpent(inputs.map(\.id), mint: mint)
+        //
+        // A storage error here is logged, not thrown: the payment HAS been made,
+        // and reporting it as failed would invite paying the invoice twice. The
+        // repository keeps the new state in memory and writes it on its next save.
+        do {
+            try await proofs.markSpent(inputs.map(\.id), mint: mint)
+        } catch {
+            cocoLog("⚠️ Melt paid, but saving the spent inputs failed (will retry on next save): \(error)")
+        }
 
         if let sigs = changeSigs, !sigs.isEmpty, !changeParts.isEmpty {
             do {
@@ -339,9 +347,17 @@ public actor MintService {
         let tokenProofs = Array(allProofs.prefix(tokenCount))
         let changeProofs = Array(allProofs.suffix(from: tokenCount))
 
-        // Store Change, Mark Inputs Spent
-        if !changeProofs.isEmpty { try await proofs.addNew(changeProofs) }
-        try await proofs.markSpent(inputs.map(\.id), mint: mint)
+        // Store change, mark inputs spent. The swap has happened, so a storage
+        // error must not stop the token from being returned — it exists nowhere
+        // else. The repository keeps the new state in memory and writes it on its
+        // next save; the change is also recoverable from the seed.
+        do {
+            if !changeProofs.isEmpty { try await proofs.addNew(changeProofs) }
+            try await proofs.markSpent(inputs.map(\.id), mint: mint)
+        } catch {
+            cocoLog("⚠️ Token created, but saving the wallet failed (will retry on next save): \(error)")
+            try? await proofs.markSpent(inputs.map(\.id), mint: mint)
+        }
 
         await history.add(CashuTransaction(
             type: .sendEcash,
