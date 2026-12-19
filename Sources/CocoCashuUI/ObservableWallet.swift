@@ -14,6 +14,8 @@ public final class ObservableWallet {
   public private(set) var transactions: [CashuTransaction] = []
   /// Lightning deposits still waiting for payment or for their tokens, newest first.
   public private(set) var openDeposits: [Deposit] = []
+  /// Tokens created and not yet marked as shared or taken back, oldest first.
+  public private(set) var outgoingTokens: [OutgoingToken] = []
   public let manager: CashuManager
 
   public init(manager: CashuManager) {
@@ -45,6 +47,8 @@ public final class ObservableWallet {
       else { quotes.append(q) }
     case .depositsUpdated:
       await refreshDeposits()
+    case .outgoingTokensUpdated:
+      await refreshOutgoingTokens()
     case .mintSynced:
       break
     case .quoteExecuted:
@@ -77,6 +81,7 @@ public final class ObservableWallet {
             // This triggers the UI to redraw immediately
             self.proofsByMint = newMap
             await refreshDeposits()
+            await refreshOutgoingTokens()
             
         } catch {
             cocoLog("⚠️ UI Refresh Failed: \(error.localizedDescription)")
@@ -88,6 +93,13 @@ public final class ObservableWallet {
         // not make open deposits vanish from the screen.
         if let open = try? await manager.deposits.openDeposits() {
             openDeposits = open
+        }
+    }
+
+    public func refreshOutgoingTokens() async {
+        // On a read failure keep what is shown, as for deposits.
+        if let tokens = try? await manager.mintService.outgoingTokens() {
+            outgoingTokens = tokens
         }
     }
 

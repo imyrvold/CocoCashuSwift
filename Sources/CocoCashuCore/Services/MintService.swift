@@ -42,10 +42,13 @@ public actor MintService {
     public let api: MintAPI
     private let blinding: BlindingEngine
     private let history: HistoryService
+    private let outgoing: OutgoingTokenRepository
     
-    public init(mints: MintRepository, proofs: ProofService, events: EventBus, api: MintAPI, blinding: BlindingEngine, history: HistoryService) {
+    public init(mints: MintRepository, proofs: ProofService, events: EventBus, api: MintAPI, blinding: BlindingEngine, history: HistoryService,
+                outgoing: OutgoingTokenRepository = InMemoryOutgoingTokenRepository()) {
         self.mints = mints; self.proofs = proofs; self.events = events; self.api = api; self.blinding = blinding
         self.history = history
+        self.outgoing = outgoing
     }
     public func syncMints() async throws {
         // hook for fetching/updating mint metadata if needed
@@ -347,6 +350,27 @@ public actor MintService {
         let tokenProofs = Array(allProofs.prefix(tokenCount))
         let changeProofs = Array(allProofs.suffix(from: tokenCount))
 
+        // The token comes first: from here on it is the only handle on this
+        // money, so it is written to disk before anything else can fail or the
+        // app can be closed. If it cannot be built (a keyset ID the chosen
+        // format cannot carry), the proofs go back into this wallet instead of
+        // being dropped.
+        let token: String
+        do {
+            token = try TokenHelper.serialize(tokenProofs, mint: mint, memo: memo, version: tokenVersion)
+        } catch {
+            try? await proofs.addNew(tokenProofs + changeProofs)
+            try? await proofs.markSpent(inputs.map(\.id), mint: mint)
+            throw error
+        }
+        do {
+            try await outgoing.save(OutgoingToken(token: token, amount: amount, mint: mint, memo: memo))
+            events.emit(.outgoingTokensUpdated)
+        } catch {
+            // Still returned below — the caller holds it for this session.
+            cocoLog("⚠️ Token created, but it could not be saved to disk: \(error)")
+        }
+
         // Store change, mark inputs spent. The swap has happened, so a storage
         // error must not stop the token from being returned — it exists nowhere
         // else. The repository keeps the new state in memory and writes it on its
@@ -367,6 +391,20 @@ public actor MintService {
             status: .success
         ))
 
-        return try TokenHelper.serialize(tokenProofs, mint: mint, memo: memo, version: tokenVersion)
+        return token
+    }
+
+    // MARK: - Tokens not yet handed over
+
+    /// Tokens created and not yet marked as shared, oldest first.
+    public func outgoingTokens() async throws -> [OutgoingToken] {
+        try await outgoing.fetchAll().sorted { $0.createdAt < $1.createdAt }
+    }
+
+    /// Forget a saved token: the user confirmed it was handed over, or it has
+    /// been taken back into the wallet. This does not move any money.
+    public func removeOutgoingToken(id: UUID) async throws {
+        try await outgoing.delete(id: id)
+        events.emit(.outgoingTokensUpdated)
     }
 }

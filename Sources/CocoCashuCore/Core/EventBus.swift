@@ -9,6 +9,8 @@ public enum WalletEvent: Sendable {
   case historyUpdated
   /// A Lightning deposit was created, changed state, or was removed.
   case depositsUpdated
+  /// A token was created, marked as shared, or taken back.
+  case outgoingTokensUpdated
 }
 
 public protocol EventSink: Sendable {

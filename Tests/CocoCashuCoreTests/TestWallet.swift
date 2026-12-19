@@ -38,7 +38,8 @@ extension XCTestCase {
     func makeWallet(mint: FakeMint? = nil, seedByte: UInt8 = 7,
                     counter: CounterRepository? = nil,
                     proofRepo: ProofRepository? = nil,
-                    depositRepo: DepositRepository? = nil) throws -> TestWallet {
+                    depositRepo: DepositRepository? = nil,
+                    outgoingRepo: OutgoingTokenRepository? = nil) throws -> TestWallet {
         let fake = try mint ?? FakeMint()
         let counterRepo = counter ?? InMemoryCounterRepository()
         let engine = CocoBlindingEngine(seed: Data(repeating: seedByte, count: 64), counterRepo: counterRepo) { url in
@@ -55,7 +56,8 @@ extension XCTestCase {
             api: fake,
             blinding: engine,
             historyURL: historyURL,
-            depositRepo: depositRepo ?? InMemoryDepositRepository()
+            depositRepo: depositRepo ?? InMemoryDepositRepository(),
+            outgoingRepo: outgoingRepo ?? InMemoryOutgoingTokenRepository()
         )
         return TestWallet(mint: fake, manager: manager, counter: counterRepo)
     }

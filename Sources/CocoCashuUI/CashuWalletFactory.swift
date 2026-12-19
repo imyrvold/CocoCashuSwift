@@ -25,6 +25,9 @@ public enum CashuWalletFactory {
         // Lightning deposits survive restarts: a paid invoice can only be claimed
         // with its quote ID, so the record must outlive the process.
         let depositRepo = FileDepositRepository(url: storage.depositsURL)
+        // A created token is the only handle on its money until it is handed
+        // over, so it is kept on disk until then.
+        let outgoingRepo = FileOutgoingTokenRepository(url: storage.outgoingTokensURL)
         // Persistent NUT-13 derivation counter: survives restarts so
         // deterministic secrets are never reused and minted proofs stay
         // restorable from the seed.
@@ -41,6 +44,9 @@ public enum CashuWalletFactory {
         }
         if let reason = depositRepo.loadFailure {
             throw WalletStorageError.unreadable(file: storage.depositsURL, reason: reason)
+        }
+        if let reason = outgoingRepo.loadFailure {
+            throw WalletStorageError.unreadable(file: storage.outgoingTokensURL, reason: reason)
         }
 
         let api = RealMintAPI(baseURL: defaultMint)
@@ -72,7 +78,8 @@ public enum CashuWalletFactory {
             api: api,
             blinding: engine,
             historyURL: storage.historyURL,
-            depositRepo: depositRepo
+            depositRepo: depositRepo,
+            outgoingRepo: outgoingRepo
         )
         let wallet = ObservableWallet(manager: manager)
         await wallet.refreshAll()

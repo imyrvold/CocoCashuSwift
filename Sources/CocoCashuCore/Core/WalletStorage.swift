@@ -14,6 +14,8 @@ public struct WalletStorage: Sendable {
     public var historyURL: URL { directory.appendingPathComponent("history.json") }
     public var mintsURL: URL { directory.appendingPathComponent("mints.json") }
     public var depositsURL: URL { directory.appendingPathComponent("deposits.json") }
+    /// Tokens created but not yet marked as shared.
+    public var outgoingTokensURL: URL { directory.appendingPathComponent("outgoing-tokens.json") }
 
     public init(directory: URL) {
         self.directory = directory
@@ -85,6 +87,7 @@ public struct WalletStorage: Sendable {
         try? FileManager.default.removeItem(at: historyURL)
         try? FileManager.default.removeItem(at: mintsURL)
         try? FileManager.default.removeItem(at: depositsURL)
+        try? FileManager.default.removeItem(at: outgoingTokensURL)
     }
 
     /// Remove state belonging to the OLD seed after a different seed was
@@ -99,5 +102,7 @@ public struct WalletStorage: Sendable {
         // Deposits record outputs derived from the old seed; they cannot be
         // claimed under the new one.
         try? FileManager.default.removeItem(at: depositsURL)
+        // Unshared tokens are KEPT: a token is redeemable by whoever holds it,
+        // whatever the seed, so it can still be shared or taken back.
     }
 }
