@@ -20,6 +20,9 @@ public enum CashuWalletFactory {
         let proofRepo = FileProofRepository(url: storage.proofsURL)
         let quoteRepo = InMemoryQuoteRepository()
         let mintRepo = FileMintRepository(url: storage.mintsURL)
+        // Lightning deposits survive restarts: a paid invoice can only be claimed
+        // with its quote ID, so the record must outlive the process.
+        let depositRepo = FileDepositRepository(url: storage.depositsURL)
         // Persistent NUT-13 derivation counter: survives restarts so
         // deterministic secrets are never reused and minted proofs stay
         // restorable from the seed.
@@ -53,7 +56,8 @@ public enum CashuWalletFactory {
             counterRepo: counterRepo,
             api: api,
             blinding: engine,
-            historyURL: storage.historyURL
+            historyURL: storage.historyURL,
+            depositRepo: depositRepo
         )
         let wallet = ObservableWallet(manager: manager)
         await wallet.refreshAll()
@@ -64,6 +68,8 @@ public enum CashuWalletFactory {
         // proofs pending for a later pass.
         await manager.registerMint(defaultMint)
         await manager.reconcileAllPending()
+        // Finish any deposit whose invoice was paid while the app was closed.
+        await manager.deposits.resumeAll()
         await wallet.refreshAll()
 
         return wallet

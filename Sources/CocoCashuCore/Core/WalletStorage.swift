@@ -13,6 +13,7 @@ public struct WalletStorage: Sendable {
     public var countersURL: URL { directory.appendingPathComponent("counters.json") }
     public var historyURL: URL { directory.appendingPathComponent("history.json") }
     public var mintsURL: URL { directory.appendingPathComponent("mints.json") }
+    public var depositsURL: URL { directory.appendingPathComponent("deposits.json") }
 
     public init(directory: URL) {
         self.directory = directory
@@ -52,6 +53,7 @@ public struct WalletStorage: Sendable {
         try? FileManager.default.removeItem(at: countersURL)
         try? FileManager.default.removeItem(at: historyURL)
         try? FileManager.default.removeItem(at: mintsURL)
+        try? FileManager.default.removeItem(at: depositsURL)
     }
 
     /// Remove state belonging to the OLD seed after a different seed was
@@ -63,5 +65,8 @@ public struct WalletStorage: Sendable {
         try? FileManager.default.removeItem(at: proofsURL)
         try? FileManager.default.removeItem(at: countersURL)
         try? FileManager.default.removeItem(at: historyURL)
+        // Deposits record outputs derived from the old seed; they cannot be
+        // claimed under the new one.
+        try? FileManager.default.removeItem(at: depositsURL)
     }
 }

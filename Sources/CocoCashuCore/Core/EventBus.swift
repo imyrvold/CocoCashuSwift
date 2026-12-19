@@ -7,6 +7,8 @@ public enum WalletEvent: Sendable {
   case quoteExecuted(QuoteId)
   case mintSynced(MintURL)
   case historyUpdated
+  /// A Lightning deposit was created, changed state, or was removed.
+  case depositsUpdated
 }
 
 public protocol EventSink: Sendable {

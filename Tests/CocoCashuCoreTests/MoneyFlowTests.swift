@@ -6,72 +6,12 @@ import XCTest
 /// unreachable, the mint refusing, and the mint executing while the reply is lost.
 final class MoneyFlowTests: XCTestCase {
 
-    // MARK: Harness
-
-    private struct TestWallet {
-        let mint: FakeMint
-        let manager: CashuManager
-        let counter: InMemoryCounterRepository
-        let url = URL(string: "https://fake.mint")!
-
-        func unspent() async throws -> [Proof] { try await manager.proofService.getUnspent(mint: url) }
-        func balance() async throws -> Int64 { try await unspent().map(\.amount).reduce(0, +) }
-        func pending() async throws -> [Proof] { try await manager.proofService.pendingProofs(mint: url) }
-        func reserved() async throws -> [Proof] { try await manager.proofService.reservedProofs(mint: url) }
-
-        /// Deposit `amount` through the real blind → sign → unblind path. `parts`
-        /// forces specific denominations (default: the binary split of `amount`).
-        func fund(_ amount: Int64, parts: [Int64]? = nil) async throws {
-            let quote = try await mint.requestMintQuote(mint: url, amount: amount)
-            await mint.payMintQuote(quote.quoteId!)
-            let split: [Int64]
-            if let parts { split = parts } else { split = try await manager.blinding.planOutputs(amount: amount, mint: url) }
-            let outputs = try await manager.blinding.blind(parts: split, mint: url)
-            let signatures = try await mint.requestTokens(quoteId: quote.quoteId!, blindedMessages: outputs, mint: url)
-            let proofs = try await manager.blinding.unblind(signatures: signatures, for: outputs, mint: url)
-            XCTAssertEqual(proofs.count, split.count)
-            try await manager.proofService.addNew(proofs)
-        }
-    }
-
-    /// A wallet on `mint` (a fresh one by default). Passing the same `seedByte` and
-    /// `mint` with new repositories models restoring the seed on another device.
-    private func makeWallet(mint: FakeMint? = nil, seedByte: UInt8 = 7) throws -> TestWallet {
-        let fake = try mint ?? FakeMint()
-        let counter = InMemoryCounterRepository()
-        let engine = CocoBlindingEngine(seed: Data(repeating: seedByte, count: 64), counterRepo: counter) { url in
-            try await fake.fetchKeyset(mint: url)
-        }
-        let historyURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("coco-history-\(UUID().uuidString).json")
-        addTeardownBlock { try? FileManager.default.removeItem(at: historyURL) }
-        let manager = CashuManager(
-            proofRepo: InMemoryProofRepository(),
-            mintRepo: InMemoryMintRepository(),
-            quoteRepo: InMemoryQuoteRepository(),
-            counterRepo: counter,
-            api: fake,
-            blinding: engine,
-            historyURL: historyURL
-        )
-        return TestWallet(mint: fake, manager: manager, counter: counter)
-    }
+    // The wallet harness (`TestWallet`, `makeWallet`) is in TestWallet.swift.
 
     /// Decode a V4 token back into proofs so the mint can be asked about them.
     private func proofs(inToken token: String, wallet: TestWallet) throws -> [Proof] {
         try TokenV4Helper.deserialize(token).proofs.map {
             Proof(amount: $0.amount, mint: wallet.url, secret: Data($0.secret.utf8), C: $0.C, keysetId: $0.keysetId)
-        }
-    }
-
-    private func assertThrows<T>(_ body: @autoclosure () async throws -> T,
-                                 file: StaticString = #filePath, line: UInt = #line,
-                                 _ check: (Error) -> Void) async {
-        do {
-            _ = try await body()
-            XCTFail("expected an error", file: file, line: line)
-        } catch {
-            check(error)
         }
     }
 

@@ -41,13 +41,18 @@ public struct BlindedOutput: Sendable, Hashable {
     // New: Carry the keys locally. Optional so we don't break existing code.
     public let secret: Data?
     public let r: Data?
+    /// The NUT-13 derivation index this output was derived at, when the engine
+    /// that produced it is deterministic. Lets a caller record WHICH outputs it
+    /// sent (without storing secrets) and re-derive the same ones later.
+    public let index: UInt32?
 
-    public init(amount: Int64, B_: String, id: String, secret: Data? = nil, r: Data? = nil) {
+    public init(amount: Int64, B_: String, id: String, secret: Data? = nil, r: Data? = nil, index: UInt32? = nil) {
         self.amount = amount
         self.B_ = B_
         self.id = id
         self.secret = secret
         self.r = r
+        self.index = index
     }
 }
 

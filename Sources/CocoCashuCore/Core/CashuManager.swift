@@ -12,6 +12,8 @@ public final class CashuManager: @unchecked Sendable {
   public let proofService: ProofService
   public let quoteService: QuoteService
   public let mintService: MintService
+  /// Lightning deposits: invoices saved to disk and turned into ecash once paid.
+  public let deposits: DepositService
   public let blinding: BlindingEngine
   public let counterRepo: CounterRepository
   public let mintRepo: MintRepository
@@ -25,7 +27,8 @@ public final class CashuManager: @unchecked Sendable {
     counterRepo: CounterRepository,
     api: MintAPI,
     blinding: BlindingEngine,
-    historyURL: URL? = nil
+    historyURL: URL? = nil,
+    depositRepo: DepositRepository = InMemoryDepositRepository()
   ) {
     events = EventBus()
     history = HistoryService(events: events, fileURL: historyURL)
@@ -36,6 +39,7 @@ public final class CashuManager: @unchecked Sendable {
     proofService = ps
     quoteService = QuoteService(quotes: quoteRepo, events: events)
       mintService = MintService(mints: mintRepo, proofs: ps, events: events, api: api, blinding: blinding, history: history)
+    deposits = DepositService(repo: depositRepo, api: api, blinding: blinding, proofs: ps, mints: mintRepo, history: history, events: events)
   }
 
   public func use(_ plugin: CashuPlugin) async {

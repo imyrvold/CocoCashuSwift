@@ -4,6 +4,8 @@ import Foundation
 public protocol MintAPI: Sendable {
     func requestMintQuote(mint: MintURL, amount: Int64) async throws -> (invoice: String, expiresAt: Date?, quoteId: String?)
     func checkQuoteStatus(mint: MintURL, invoice: String) async throws -> QuoteStatus
+    /// NUT-04: the state of a mint quote (unpaid / paid / issued) at `mint`.
+    func checkMintQuote(mint: MintURL, quoteId: String) async throws -> MintQuoteState
     func requestTokens(mint: MintURL, for invoice: String) async throws -> [Proof]
     func requestTokens(quoteId: String, blindedMessages: [BlindedOutput], mint: MintURL) async throws -> [BlindSignatureDTO]
     func requestMeltQuote(mint: MintURL, amount: Int64, destination: String) async throws -> (quoteId: String, feeReserve: Int64, quotedAmount: Int64?)

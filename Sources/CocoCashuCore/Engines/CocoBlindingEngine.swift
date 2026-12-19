@@ -92,7 +92,8 @@ public actor CocoBlindingEngine: BlindingEngine {
                 B_: Bhex,
                 id: ks.id,
                 secret: secretMsg,
-                r: rBytes
+                r: rBytes,
+                index: index
             ))
         }
 

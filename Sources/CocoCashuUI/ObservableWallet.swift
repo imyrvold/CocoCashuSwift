@@ -12,6 +12,8 @@ public final class ObservableWallet {
   public private(set) var proofsByMint: [String: [Proof]] = [:]
   public private(set) var quotes: [Quote] = []
   public private(set) var transactions: [CashuTransaction] = []
+  /// Lightning deposits still waiting for payment or for their tokens, newest first.
+  public private(set) var openDeposits: [Deposit] = []
   public let manager: CashuManager
 
   public init(manager: CashuManager) {
@@ -41,6 +43,8 @@ public final class ObservableWallet {
     case .quoteUpdated(let q):
       if let idx = quotes.firstIndex(where: { $0.id == q.id }) { quotes[idx] = q }
       else { quotes.append(q) }
+    case .depositsUpdated:
+      await refreshDeposits()
     case .mintSynced:
       break
     case .quoteExecuted:
@@ -72,12 +76,21 @@ public final class ObservableWallet {
             // 4. Update the Published property
             // This triggers the UI to redraw immediately
             self.proofsByMint = newMap
+            await refreshDeposits()
             
         } catch {
             cocoLog("⚠️ UI Refresh Failed: \(error.localizedDescription)")
         }
     }
     
+    public func refreshDeposits() async {
+        // On a read failure keep what is shown: an unreadable deposits file must
+        // not make open deposits vanish from the screen.
+        if let open = try? await manager.deposits.openDeposits() {
+            openDeposits = open
+        }
+    }
+
     public func refresh(mint: URL) async {
       if let arr = try? await manager.proofService.availableProofs(mint: mint) {
         proofsByMint[mint.absoluteString] = arr

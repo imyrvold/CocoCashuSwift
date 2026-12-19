@@ -33,6 +33,7 @@ public struct RealMintAPI: MintAPI, Sendable {
             case invoice, expiresAt = "expires_at", quoteId
             // Alternate keys used by some mints
             case request, pr, quote, id, quote_id = "quote_id"
+            case expiry
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -47,7 +48,14 @@ public struct RealMintAPI: MintAPI, Sendable {
                 throw DecodingError.keyNotFound(CodingKeys.invoice, .init(codingPath: decoder.codingPath, debugDescription: "No invoice field in quote response"))
             }
             // expires
-            expiresAt = try c.decodeIfPresent(Date.self, forKey: .expiresAt)
+            // NUT-04 sends `expiry` as a unix timestamp; some mints send an
+            // ISO `expires_at`. Either is optional, and a malformed one must not
+            // fail the whole quote.
+            if let unix = try? c.decodeIfPresent(Double.self, forKey: .expiry), unix > 0 {
+                expiresAt = Date(timeIntervalSince1970: unix)
+            } else {
+                expiresAt = (try? c.decodeIfPresent(Date.self, forKey: .expiresAt)) ?? nil
+            }
             // quote id candidates (decode stepwise and tolerate numeric ids)
             let q1 = try? c.decodeIfPresent(String.self, forKey: .quoteId)
             let q2 = try? c.decodeIfPresent(String.self, forKey: .quote)
@@ -80,6 +88,29 @@ public struct RealMintAPI: MintAPI, Sendable {
         }
     }
     
+    /// NUT-04 mint quote state. Modern mints send `state`; legacy ones send
+    /// `paid: Bool` (optionally with `issued: Bool`).
+    struct MintQuoteStateResponse: Decodable {
+        let state: MintQuoteState
+        enum CodingKeys: String, CodingKey { case paid, state, issued }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            if let raw = try? c.decode(String.self, forKey: .state) {
+                switch raw.uppercased() {
+                case "UNPAID": state = .unpaid
+                case "PAID": state = .paid
+                case "ISSUED": state = .issued
+                default: state = .unknown
+                }
+            } else if let paid = try? c.decode(Bool.self, forKey: .paid) {
+                let issued = (try? c.decode(Bool.self, forKey: .issued)) ?? false
+                state = issued ? .issued : (paid ? .paid : .unpaid)
+            } else {
+                state = .unknown
+            }
+        }
+    }
+
     struct MintTokenResponse: Decodable {
         struct MintProof: Decodable {
             let amount: Int64
@@ -250,6 +281,17 @@ public struct RealMintAPI: MintAPI, Sendable {
         }
     }
     
+    public func checkMintQuote(mint: MintURL, quoteId: String) async throws -> MintQuoteState {
+        do {
+            let r: MintQuoteStateResponse = try await getJSON(MintQuoteStateResponse.self, base: mint, path: "/v1/mint/quote/bolt11/\(quoteId)")
+            return r.state
+        } catch CashuError.mintRejected(let status, _, _) where status == 404 || status == 405 {
+            // Older mints used a different path for the same lookup.
+            let r: MintQuoteStateResponse = try await getJSON(MintQuoteStateResponse.self, base: mint, path: "/v1/mint/quote/\(quoteId)/bolt11")
+            return r.state
+        }
+    }
+
     public func requestTokens(mint: MintURL, for invoice: String) async throws -> [Proof] {
         do {
             let r: MintTokenResponse = try await postJSON(MintTokenResponse.self, base: mint, path: "/v1/mint", body: ["invoice": invoice])
@@ -291,7 +333,9 @@ public struct RealMintAPI: MintAPI, Sendable {
         ]
         
         // 2. Request
-        let r: MintingResponse = try await postJSON(MintingResponse.self, path: "/v1/mint/bolt11", body: body)
+        // `base: mint` — this used to post to the API's default mint whatever
+        // mint the quote belonged to.
+        let r: MintingResponse = try await postJSON(MintingResponse.self, base: mint, path: "/v1/mint/bolt11", body: body)
         
         // 3. Validation
         guard r.signatures.count == blindedMessages.count else {

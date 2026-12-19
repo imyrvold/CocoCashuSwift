@@ -17,7 +17,7 @@ actor FakeMint: MintAPI {
 
     // MARK: Fault injection
 
-    enum Op: Hashable { case swap, mint, melt, meltQuote, checkMelt, restore, check, keys }
+    enum Op: Hashable { case swap, mint, mintQuote, checkMint, melt, meltQuote, checkMelt, restore, check, keys }
 
     enum Fault {
         /// The request never reaches the mint. Nothing is executed.
@@ -120,6 +120,9 @@ actor FakeMint: MintAPI {
 
     private struct MintQuote { var amount: Int64; var invoice: String; var paid: Bool; var issued: Bool }
     private var mintQuotes: [String: MintQuote] = [:]
+    /// Lifetime given to new mint quotes; nil means no expiry is reported.
+    var quoteLifetime: TimeInterval?
+    func setQuoteLifetime(_ lifetime: TimeInterval?) { quoteLifetime = lifetime }
 
     private struct MeltQuote {
         var amount: Int64
@@ -234,10 +237,17 @@ actor FakeMint: MintAPI {
     // MARK: MintAPI — deposit (NUT-04)
 
     func requestMintQuote(mint: MintURL, amount: Int64) async throws -> (invoice: String, expiresAt: Date?, quoteId: String?) {
+        _ = try begin(.mintQuote)
         let id = "mq-\(mintQuotes.count + 1)"
         let invoice = "lnbc\(amount)n1fake\(id)"
         mintQuotes[id] = MintQuote(amount: amount, invoice: invoice, paid: false, issued: false)
-        return (invoice, nil, id)
+        return (invoice, quoteLifetime.map { Date().addingTimeInterval($0) }, id)
+    }
+
+    func checkMintQuote(mint: MintURL, quoteId: String) async throws -> MintQuoteState {
+        _ = try begin(.checkMint)
+        guard let quote = mintQuotes[quoteId] else { throw rejected(20000, "quote not found") }
+        return quote.issued ? .issued : (quote.paid ? .paid : .unpaid)
     }
 
     func checkQuoteStatus(mint: MintURL, invoice: String) async throws -> QuoteStatus {
