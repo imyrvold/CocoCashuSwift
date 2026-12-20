@@ -127,10 +127,37 @@ public struct Keyset: Codable, Sendable, Hashable {
   
   /// Calculate the fee for a given number of inputs based on input_fee_ppk
   /// Formula: ceil((numInputs * inputFeePPK) / 1000)
+  ///
+  /// Never traps: the rate comes from the mint, so an absurd one saturates at a
+  /// fee no wallet can cover (the operation then fails as "insufficient funds")
+  /// instead of overflowing.
   public func calculateFee(forInputCount numInputs: Int) -> Int64 {
-    guard inputFeePPK > 0 else { return 0 }
-    let rawFee = Int64(numInputs) * inputFeePPK
+    guard inputFeePPK > 0, numInputs > 0 else { return 0 }
+    let (rawFee, overflow) = Int64(numInputs).multipliedReportingOverflow(by: inputFeePPK)
+    if overflow || rawFee > Self.saturatedFee { return Self.saturatedFee }
     return (rawFee + 999) / 1000 // Ceiling division
+  }
+
+  static let saturatedFee: Int64 = Int64.max / 4
+
+  /// The highest `input_fee_ppk` this wallet accepts: 100 sats per input. Real
+  /// mints charge a fraction of a sat; anything above this is a mistake or an
+  /// attempt to drain the wallet through fees.
+  public static let maxInputFeePPK: Int64 = 100_000
+
+  /// Throws when the keyset's fee rate is negative or above `maxInputFeePPK`.
+  public func requireAcceptableFee() throws {
+    guard inputFeePPK >= 0, inputFeePPK <= Self.maxInputFeePPK else {
+      throw CashuError.protocolError("The mint's keyset \(id) asks for an input fee of \(inputFeePPK) ppk, outside what this wallet accepts")
+    }
+  }
+
+  /// Which of a mint's keysets to use: one in sats (a keyset with no unit given
+  /// is taken to be sats), the active one if the mint says which is active.
+  /// Returns an index into `keysets`, or nil when the mint has no sat keyset.
+  public static func chooseSatKeyset(_ keysets: [(id: String?, unit: String?, active: Bool?)]) -> Int? {
+    let sats = keysets.indices.filter { keysets[$0].unit == nil || keysets[$0].unit?.lowercased() == "sat" }
+    return sats.first { keysets[$0].active == true } ?? sats.first { keysets[$0].active != false } ?? sats.first
   }
 
   /// NUT-02 version-00 keyset ID derivation: sort keys by amount ascending,

@@ -37,7 +37,7 @@ public actor CocoBlindingEngine: BlindingEngine {
     
     // MARK: - Output Planning
     public func planOutputs(amount: Int64, mint: MintURL) async throws -> [Int64] {
-        precondition(amount > 0, "amount must be > 0")
+        guard amount > 0 else { throw CashuError.protocolError("Cannot split a non-positive amount (\(amount))") }
         // Standard binary splitting (1, 2, 4, 8...)
         var x = amount
         var parts: [Int64] = []
@@ -226,13 +226,25 @@ public actor CocoBlindingEngine: BlindingEngine {
             // Reject non-positive amounts from the mint response before they reach
             // balance math (a negative amount would make sums and fee arithmetic go
             // wrong, and `keyset.keys` has no key for it anyway).
-            guard sig.amount > 0 else { continue }
-            guard let r = input.r, let secret = input.secret else { continue }
-            guard let pkHex = keyset.keys[sig.amount], let pkData = Data(hex: pkHex) else { continue }
+            //
+            // Every signature must turn into a proof. Skipping a bad one (the old
+            // behaviour) let callers store what was left and record the full
+            // amount as received.
+            guard sig.amount > 0 else {
+                throw CashuError.protocolError("The mint returned a signature with a non-positive amount")
+            }
+            guard let r = input.r, let secret = input.secret else {
+                throw CashuError.cryptoError("An output is missing its secret or blinding factor")
+            }
+            guard let pkHex = keyset.keys[sig.amount], let pkData = Data(hex: pkHex) else {
+                throw CashuError.protocolError("The mint signed for an amount (\(sig.amount)) its keyset has no key for")
+            }
 
             do {
                 var K = try ec_parse_pubkey(pkData)
-                guard let Chex = sig.C_ ?? sig.C, let Cdata = Data(hex: Chex) else { continue }
+                guard let Chex = sig.C_ ?? sig.C, let Cdata = Data(hex: Chex) else {
+                    throw CashuError.protocolError("The mint returned a signature that is not valid hex")
+                }
                 var C_blinded = try ec_parse_pubkey(Cdata)
 
                 // NUT-12: if the mint included a DLEQ proof, it MUST verify. A
@@ -240,13 +252,13 @@ public actor CocoBlindingEngine: BlindingEngine {
                 // published key — it may be tagging us with a per-user key or
                 // returning garbage — so we drop the signature instead of minting an
                 // unverifiable (and privacy-leaking) proof from it.
-                if let dleq = sig.dleq,
-                   let bData = Data(hex: input.B_),
-                   let eData = Data(hex: dleq.e),
-                   let sData = Data(hex: dleq.s) {
-                    if !verifyDLEQAlice(B_: bData, C_: Cdata, A: pkData, e: eData, s: sData) {
-                        cocoLog("❌ DLEQ verification failed for amount \(sig.amount); rejecting mint signature")
-                        continue
+                // A proof that is present but cannot even be read counts as invalid.
+                if let dleq = sig.dleq {
+                    guard let bData = Data(hex: input.B_),
+                          let eData = Data(hex: dleq.e),
+                          let sData = Data(hex: dleq.s),
+                          verifyDLEQAlice(B_: bData, C_: Cdata, A: pkData, e: eData, s: sData) else {
+                        throw CashuError.cryptoError("The mint's signature for \(sig.amount) sats failed its DLEQ check")
                     }
                 }
 
@@ -268,8 +280,10 @@ public actor CocoBlindingEngine: BlindingEngine {
                     C: C_hex,
                     keysetId: input.id
                 ))
+            } catch let error as CashuError {
+                throw error
             } catch {
-                cocoLog("❌ Unblind math failed: \(error)")
+                throw CashuError.cryptoError("A signature from the mint could not be unblinded: \(error.localizedDescription)")
             }
         }
 

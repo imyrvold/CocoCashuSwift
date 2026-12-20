@@ -102,10 +102,12 @@ public extension CashuManager {
 
     /// NUT-07 reconciliation for every mint that currently holds `.pending`
     /// proofs — not just the default mint (a pending melt at a secondary mint
-    /// must resolve too). Best-effort per mint.
+    /// must resolve too) — or has a request whose reply was never dealt with.
+    /// Best-effort per mint.
     func reconcileAllPending() async {
         let pending = (try? await proofService.pendingProofs(mint: nil)) ?? []
-        for mint in MintSelection.dedupe(pending.map(\.mint)) {
+        let unfinished = await mintService.pendingOperations()
+        for mint in MintSelection.dedupe(pending.map(\.mint) + unfinished.map(\.mint)) {
             try? await mintService.reconcilePending(mint: mint)
         }
     }

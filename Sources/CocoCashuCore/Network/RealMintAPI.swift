@@ -607,6 +607,7 @@ public struct RealMintAPI: MintAPI, Sendable {
     struct KeysResponse: Decodable {
         struct KeysetEntry: Decodable {
             let id: String?
+            let unit: String?
             let keys: [String:String]
             let input_fee_ppk: Int64?
         }
@@ -640,11 +641,29 @@ public struct RealMintAPI: MintAPI, Sendable {
 
     // Convert whatever the mint gives us into Keyset(amount:Int64 -> pubkeyHex)
     public func fetchKeyset() async throws -> Keyset {
-        // First try to get fee info from /v1/keysets
-        let feeInfo = try? await fetchKeysetFeeInfo()
+        let keyset = try await fetchKeysetUnchecked()
+        try keyset.requireAcceptableFee()
+        return keyset
+    }
+
+    private func fetchKeysetUnchecked() async throws -> Keyset {
+        // First try to get fee, unit and active info from /v1/keysets
+        let info = try? await getJSON(KeysetsInfoResponse.self, path: "/v1/keysets")
+        let infoById = Dictionary((info?.keysets ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let feeInfo: [String: Int64]? = info.map { _ in infoById.mapValues { $0.input_fee_ppk ?? 0 } }
 
         let r: KeysResponse = try await getJSON(KeysResponse.self, path: "/v1/keys")
-        if let ks = r.keysets?.first {
+        if let all = r.keysets, !all.isEmpty {
+            // A mint can serve keysets in several units (sat, usd, …). This
+            // wallet counts everything as sats, so only a sat keyset will do.
+            let described = all.map { entry -> (id: String?, unit: String?, active: Bool?) in
+                let known = entry.id.flatMap { infoById[$0] }
+                return (entry.id, entry.unit ?? known?.unit, known?.active)
+            }
+            guard let chosen = Keyset.chooseSatKeyset(described) else {
+                throw CashuError.protocolError("This mint has no keyset in sats")
+            }
+            let ks = all[chosen]
             let raw = ks.keys
             var map: [Int64:String] = [:]
             for (k,v) in raw { if let a = Int64(k) { map[a] = v } }
@@ -914,6 +933,7 @@ public struct RealMintAPI: MintAPI, Sendable {
         struct KeysetsResponse: Decodable {
             struct KeysetInfo: Decodable {
                 let id: String
+                let unit: String?
                 let active: Bool?
             }
             let keysets: [KeysetInfo]
@@ -933,7 +953,9 @@ public struct RealMintAPI: MintAPI, Sendable {
 
             if let http = response as? HTTPURLResponse, http.statusCode == 200 {
                 let r = try JSONDecoder().decode(KeysetsResponse.self, from: data)
-                return r.keysets.map { $0.id }
+                // Only sat keysets: a restore scan over a usd keyset would
+                // store its proofs as if they were sats.
+                return r.keysets.filter { $0.unit == nil || $0.unit?.lowercased() == "sat" }.map { $0.id }
             }
         } catch {
             // Ignore error, fall through to fallback

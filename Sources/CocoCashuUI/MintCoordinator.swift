@@ -67,10 +67,29 @@ public final class MintCoordinator {
         for attempt in 1...maxAttempts {
             do {
                 let blindedOutputs = try await blinding.blind(parts: outputAmounts, mint: mintUrl)
-                let signatures = try await api.swap(mint: mintUrl, inputs: proofs, outputs: blindedOutputs)
+                // Noted before the swap leaves: if the reply is lost, the token is
+                // spent at the mint and these outputs are the only way to the
+                // money. Reconciliation fetches their signatures later.
+                let note = await manager.mintService.beginReceive(mint: mintUrl, outputs: blindedOutputs, amount: amountToReceive)
+                let signatures: [BlindSignatureDTO]
+                do {
+                    signatures = try await api.swap(mint: mintUrl, inputs: proofs, outputs: blindedOutputs)
+                } catch {
+                    // Refused or never sent: nothing to recover. Anything else
+                    // (timeout, dropped reply) keeps the note.
+                    if error.provesRequestNotExecuted { await manager.mintService.endOperation(id: note) }
+                    throw error
+                }
                 let newProofs = try await blinding.unblind(signatures: signatures, for: blindedOutputs, mint: mintUrl)
+                // The mint must sign exactly what was asked for. If it did not,
+                // nothing is recorded as received; the note stays, and
+                // reconciliation collects whatever does verify.
+                guard newProofs.map(\.amount) == outputAmounts else {
+                    throw CashuError.protocolError("The mint did not sign the amounts that were requested")
+                }
 
                 try await manager.proofService.addNew(newProofs)
+                await manager.mintService.endOperation(id: note)
                 // Remember this mint: multi-mint operations (scan-all,
                 // reconcile-all, balance breakdown) must find it later even if
                 // these proofs get spent.
@@ -177,6 +196,7 @@ public final class MintCoordinator {
                 let proofs: [DecodeProof]
             }
             let token: [TokenEntry]
+            let unit: String?
         }
 
         // Temporary struct to decode proofs safely
@@ -193,6 +213,10 @@ public final class MintCoordinator {
         }
         guard entry.proofs.count <= Self.maxProofCount else {
             throw CashuError.invalidToken
+        }
+        // Like V4: this wallet only handles sats.
+        if let unit = root.unit, unit.lowercased() != "sat" {
+            throw CashuError.protocolError("Unsupported token unit '\(unit)' — only sat is supported")
         }
         // A token naming an http:// mint is either broken or a downgrade attempt;
         // refuse it explicitly instead of failing later with an opaque error.

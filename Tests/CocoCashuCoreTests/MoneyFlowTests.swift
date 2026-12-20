@@ -70,20 +70,20 @@ final class MoneyFlowTests: XCTestCase {
         XCTAssertEqual(pending.map(\.amount), [32])
         let spentAtMint = await wallet.mint.isSpent(pending[0])
         XCTAssertTrue(spentAtMint)
+        let pendingC = pending[0].C
 
-        // NUT-07 reconciliation learns it was spent and finalises it.
+        // Reconciliation learns the input was spent (NUT-07), and then fetches
+        // what the swap produced (NUT-09): the 10-sat token that was never handed
+        // over and the 22 sats of change. No seed scan is needed.
         try await wallet.manager.mintService.reconcilePending(mint: wallet.url)
         pending = try await wallet.pending()
         XCTAssertTrue(pending.isEmpty)
         balance = try await wallet.balance()
-        XCTAssertEqual(balance, 32, "a spent input must never return to the balance")
-
-        // The swap's outputs (the 10-sat token that was never handed over, and the
-        // 22 sats of change) are deterministic, so a seed scan brings them back.
-        let restored = try await WalletRestorationService(manager: wallet.manager).restoreFunds(mintURL: wallet.url)
-        XCTAssertGreaterThan(restored, 0)
-        balance = try await wallet.balance()
-        XCTAssertEqual(balance, 64, "nothing is lost once the outputs are restored")
+        XCTAssertEqual(balance, 64, "nothing is lost once the outputs are recovered")
+        let inputCameBack = try await wallet.unspent().contains { $0.C == pendingC }
+        XCTAssertFalse(inputCameBack, "a spent input must never return to the balance")
+        let unfinished = await wallet.manager.mintService.pendingOperations()
+        XCTAssertTrue(unfinished.isEmpty)
         for proof in try await wallet.unspent() {
             let spendable = await wallet.mint.isSpendable(proof)
             XCTAssertTrue(spendable)

@@ -36,19 +36,23 @@ public protocol MintAPI: Sendable {
 }
 
 public actor MintService {
-    private let mints: MintRepository
-    private let proofs: ProofService
+    let mints: MintRepository
+    let proofs: ProofService
     private let events: EventBus
     public let api: MintAPI
-    private let blinding: BlindingEngine
-    private let history: HistoryService
+    let blinding: BlindingEngine
+    let history: HistoryService
     private let outgoing: OutgoingTokenRepository
+    /// Notes of requests whose reply has not been dealt with (see MintService+Recovery).
+    let operations: PendingOperationRepository
     
     public init(mints: MintRepository, proofs: ProofService, events: EventBus, api: MintAPI, blinding: BlindingEngine, history: HistoryService,
-                outgoing: OutgoingTokenRepository = InMemoryOutgoingTokenRepository()) {
+                outgoing: OutgoingTokenRepository = InMemoryOutgoingTokenRepository(),
+                operations: PendingOperationRepository = InMemoryPendingOperationRepository()) {
         self.mints = mints; self.proofs = proofs; self.events = events; self.api = api; self.blinding = blinding
         self.history = history
         self.outgoing = outgoing
+        self.operations = operations
     }
     public func syncMints() async throws {
         // hook for fetching/updating mint metadata if needed
@@ -98,26 +102,38 @@ public actor MintService {
             throw CashuError.protocolError("Mint quoted an excessive fee reserve of \(feeReserve) sats for a \(amount) sat payment (max acceptable: \(feeCap)). Refusing to proceed.")
         }
 
-        // FIX: Add a small safety buffer (e.g., 3 sats) to handle fee spikes
-        let safetyBuffer: Int64 = 3
         let (estimatedNeeded, overflowed) = amount.addingReportingOverflow(feeReserve)
         guard !overflowed else {
             throw CashuError.protocolError("Melt amount + fee overflows")
         }
-        
-        // 2. Reserve inputs covering the Amount + Fee + Buffer
-        // This ensures we satisfy the "Provided < Needed" check even if fees rise.
-        let inputs = try await proofs.reserve(amount: estimatedNeeded + safetyBuffer, mint: mint)
+
+        // 2. Reserve inputs covering the amount, the Lightning fee reserve and the
+        // mint's own per-input fee (NUT-02). The input fee depends on how many
+        // proofs get picked, so it is estimated for five and checked afterwards.
+        let keyset = try await api.fetchKeyset(mint: mint)
+        try keyset.requireAcceptableFee()
+        let (toReserve, tooLarge) = estimatedNeeded.addingReportingOverflow(keyset.calculateFee(forInputCount: 5))
+        guard !tooLarge else { throw CashuError.insufficientFunds }
+        let inputs = try await proofs.reserve(amount: toReserve, mint: mint)
         let totalInput = inputs.map(\.amount).reduce(0, +)
+        let inputFee = keyset.calculateFee(forInputCount: inputs.count)
 
         // PHASE A — Prepare change outputs. Any failure here happens BEFORE the melt
         // is submitted, so the inputs are untouched at the mint and safe to release.
         let outputs: [BlindedOutput]
         var changeParts: [Int64] = []
         do {
-            let changeAmt = totalInput - estimatedNeeded
-            if changeAmt > 0 {
-                changeParts = try await blinding.planOutputs(amount: changeAmt, mint: mint)
+            guard totalInput - inputFee >= estimatedNeeded else { throw CashuError.insufficientFunds }
+            // NUT-08: the change is whatever is left once the real Lightning fee
+            // is known, which can be anything up to the whole reserve. Send
+            // enough blank outputs for the largest change possible (the fee
+            // turning out to be zero): the mint fills in the amounts. Planning
+            // them from the expected change (the old code) gave the mint too few
+            // outputs when the fee came in lower, and the difference was lost.
+            let largestChange = totalInput - inputFee - amount
+            if largestChange > 0 {
+                let count = Int64.bitWidth - largestChange.leadingZeroBitCount
+                changeParts = Array(repeating: 1, count: count)
                 outputs = try await blinding.blind(parts: changeParts, mint: mint)
             } else {
                 outputs = []
@@ -133,17 +149,24 @@ public actor MintService {
         // outcome goes to polling (below), never silently spendable.
         var changeSigs: [BlindSignatureDTO]? = nil
         var settled = false
+        // Noted before the request leaves, so that a payment still unsettled
+        // when this call gives up (or the app is closed) can be finished later:
+        // its change collected and its history entry settled.
+        var note = await noteOperation(kind: .melt, mint: mint, outputs: outputs, inputs: inputs,
+                                       amount: amount, meltQuoteId: quoteId)
         do {
             (_, changeSigs) = try await api.executeMelt(mint: mint, quoteId: quoteId, inputs: inputs, outputs: outputs)
             settled = true   // mint returned PAID synchronously
         } catch CashuError.meltUnpaid {
             try? await proofs.unreserve(inputs.map(\.id), mint: mint)
+            await forget(note)
             throw CashuError.meltUnpaid
         } catch where error.provesRequestNotExecuted {
             // The mint refused the melt outright, or the request never reached it.
             // Nothing was executed, so release the inputs now instead of polling a
             // quote that was never started.
             try? await proofs.unreserve(inputs.map(\.id), mint: mint)
+            await forget(note)
             throw error
         } catch {
             // PENDING, timeout, or decode failure — the payment may be in flight.
@@ -163,13 +186,19 @@ public actor MintService {
             case .unpaid:
                 // Mint now reports the payment did not happen → safe to release.
                 try? await proofs.unreserve(inputs.map(\.id), mint: mint)
+                await forget(note)
                 throw CashuError.meltUnpaid
             case .stillPending:
                 // Genuinely unresolved after the window. Park the inputs and let the
-                // next launch's reconcilePending finish the job. This is NOT a
+                // next reconcilePending finish the job. This is NOT a
                 // failure — the payment may still complete.
                 try? await proofs.markPending(inputs.map(\.id), mint: mint)
-                await history.add(CashuTransaction(type: .melt, amount: amount, fee: 0, memo: "Payment processing", status: .pending))
+                let entry = CashuTransaction(type: .melt, amount: amount, fee: 0, memo: "Payment processing", status: .pending)
+                await history.add(entry)
+                if note != nil {
+                    note?.historyId = entry.id
+                    if let note { try? await operations.save(note) }
+                }
                 return .pending
             }
         }
@@ -193,9 +222,14 @@ public actor MintService {
                 // here would derive different secrets and corrupt the change proofs.
                 let changeProofs = try await blinding.unblind(signatures: sigs, for: outputs, mint: mint)
                 try await proofs.addNew(changeProofs)
+                await forget(note)
             } catch {
-                cocoLog("⚠️ Melt paid but change recovery failed (change lost): \(error)")
+                // The note stays, so the next reconciliation asks the mint for
+                // the change signatures again.
+                cocoLog("⚠️ Melt paid but the change could not be stored yet: \(error)")
             }
+        } else {
+            await forget(note)
         }
 
         // RECORD HISTORY — Fee is roughly (Inputs - Change - Sent Amount)
@@ -205,14 +239,24 @@ public actor MintService {
         return .paid(feePaid: max(0, actualFee))
     }
 
+    /// How long `spend` waits for a payment to settle before returning `.pending`,
+    /// and how often it asks. Adjustable so tests need not wait 90 seconds.
+    private var meltPollTimeout: TimeInterval = 90
+    private var meltPollInterval: UInt64 = 2_000_000_000
+    func setMeltPolling(timeout: TimeInterval, intervalNanoseconds: UInt64) {
+        meltPollTimeout = timeout
+        meltPollInterval = intervalNanoseconds
+    }
+
     private enum MeltPollOutcome { case paid([BlindSignatureDTO]?); case unpaid; case stillPending }
 
     /// Poll the melt quote state until it resolves to PAID/UNPAID or the window
     /// elapses. Transient poll errors (network blips) are ignored and retried —
     /// only a definitive PAID/UNPAID ends the loop early. Runs on the actor, so a
     /// concurrent operation still can't touch the reserved inputs meanwhile.
-    private func pollMeltUntilSettled(mint: MintURL, quoteId: String, timeout: TimeInterval = 90, interval: UInt64 = 2_000_000_000) async -> MeltPollOutcome {
-        let deadline = Date().addingTimeInterval(timeout)
+    private func pollMeltUntilSettled(mint: MintURL, quoteId: String) async -> MeltPollOutcome {
+        let interval = meltPollInterval
+        let deadline = Date().addingTimeInterval(meltPollTimeout)
         while Date() < deadline {
             try? await Task.sleep(nanoseconds: interval)
             do {
@@ -234,15 +278,26 @@ public actor MintService {
     /// ask the mint its state: SPENT → the payment went through, finalize as spent;
     /// UNSPENT → the payment failed, return to spendable; PENDING → still in flight,
     /// leave for a later pass. Safe to call on launch and after network recovery.
-    public func reconcilePending(mint: MintURL) async throws {
+    public func reconcilePending(mint: MintURL, now: Date = Date()) async throws {
         let pending = try await proofs.pendingProofs(mint: mint)
-        guard !pending.isEmpty else { return }
+        var spentIds: [ProofId] = []
+        var releaseIds: [ProofId] = []
+        if !pending.isEmpty {
+            (spentIds, releaseIds) = try await settlePendingProofs(pending, mint: mint)
+        }
+        // Then finish the requests those proofs belonged to: collect the change
+        // (and, for a send, the token) the mint signed but never delivered.
+        try await recoverOperations(mint: mint, spent: Set(spentIds), released: Set(releaseIds), now: now)
+    }
 
+    private func settlePendingProofs(_ pending: [Proof], mint: MintURL) async throws -> (spent: [ProofId], released: [ProofId]) {
+        // A proof whose secret cannot be sent as text is skipped on its own; it
+        // must not stop the others from being settled.
         let dtos: [ProofDTO] = pending.compactMap { p in
             guard let secretStr = String(data: p.secret, encoding: .utf8) else { return nil }
             return ProofDTO(amount: p.amount, secret: secretStr, C: p.C, id: p.keysetId)
         }
-        guard dtos.count == pending.count else { return }
+        guard !dtos.isEmpty else { return ([], []) }
 
         // NUT-07 checkstate identifies proofs by Y = hash_to_curve(secret) —
         // match the response BY Y, never positionally (a reordering mint must
@@ -264,6 +319,7 @@ public actor MintService {
         }
         if !spentIds.isEmpty { try await proofs.markSpent(spentIds, mint: mint) }
         if !releaseIds.isEmpty { try await proofs.unreserve(releaseIds, mint: mint) }
+        return (spentIds, releaseIds)
     }
     
     // MARK: - Ecash Operations
@@ -273,11 +329,15 @@ public actor MintService {
     public func createToken(amount: Int64, from mint: MintURL, memo: String? = nil, tokenVersion: TokenVersion = .v3) async throws -> String {
         // NUT-02: Fetch keyset to get dynamic fee info — from the mint we are
         // actually spending at, not the default mint (their fees can differ).
+        guard amount > 0 else { throw CashuError.protocolError("Token amount must be positive") }
         let keyset = try await api.fetchKeyset(mint: mint)
+        try keyset.requireAcceptableFee()
         
         // Estimate fee for ~5 inputs as initial guess (will be refined after reserve)
         let estimatedFee = keyset.calculateFee(forInputCount: 5)
-        let inputs = try await proofs.reserve(amount: amount + estimatedFee, mint: mint)
+        let (toReserve, tooLarge) = amount.addingReportingOverflow(estimatedFee)
+        guard !tooLarge else { throw CashuError.insufficientFunds }
+        let inputs = try await proofs.reserve(amount: toReserve, mint: mint)
 
         // PHASE A — Everything before the swap request leaves the device. A failure
         // here means the mint never saw the inputs, so releasing them is safe.
@@ -320,11 +380,16 @@ public actor MintService {
         //  • Anything else (timeout, dropped connection, 5xx, unreadable reply):
         //    the mint may have consumed the inputs, so they are parked `.pending`
         //    for NUT-07 reconciliation — never returned to spendable.
+        //    The note written here is what lets reconciliation then fetch the
+        //    signatures for exactly these outputs.
+        let note = await noteOperation(kind: .send, mint: mint, outputs: allOutputs, inputs: inputs,
+                                       tokenOutputCount: tokenParts.count, amount: amount)
         let signatures: [BlindSignatureDTO]
         do {
             signatures = try await api.swap(mint: mint, inputs: inputs, outputs: allOutputs)
         } catch where error.provesRequestNotExecuted {
             try? await proofs.unreserve(inputs.map(\.id), mint: mint)
+            await forget(note)
             throw error
         } catch {
             try? await proofs.markPending(inputs.map(\.id), mint: mint)
@@ -336,8 +401,8 @@ public actor MintService {
         let allProofs: [Proof]
         do {
             allProofs = try await blinding.unblind(signatures: signatures, for: allOutputs, mint: mint)
-            guard allProofs.count == allParts.count else {
-                throw CashuError.protocolError("Mismatch in returned proofs count")
+            guard allProofs.map(\.amount) == allParts else {
+                throw CashuError.protocolError("The mint did not sign the amounts that were requested")
             }
         } catch {
             // Inputs are spent at the mint; the swapped-for proofs are recoverable
@@ -360,15 +425,21 @@ public actor MintService {
             token = try TokenHelper.serialize(tokenProofs, mint: mint, memo: memo, version: tokenVersion)
         } catch {
             try? await proofs.addNew(tokenProofs + changeProofs)
+            await forget(note)
             try? await proofs.markSpent(inputs.map(\.id), mint: mint)
             throw error
         }
         do {
-            try await outgoing.save(OutgoingToken(token: token, amount: amount, mint: mint, memo: memo))
+            // Linked to the note: if the app dies before the note is removed,
+            // recovery sees the token is already saved and collects only the change.
+            try await outgoing.save(OutgoingToken(token: token, amount: amount, mint: mint, memo: memo, operationId: note?.id))
             events.emit(.outgoingTokensUpdated)
         } catch {
-            // Still returned below — the caller holds it for this session.
+            // Still returned below — the caller holds it for this session. The
+            // note goes now, while the inputs are still reserved, so recovery can
+            // never put this token's proofs into the balance as well.
             cocoLog("⚠️ Token created, but it could not be saved to disk: \(error)")
+            await forget(note)
         }
 
         // Store change, mark inputs spent. The swap has happened, so a storage
@@ -382,6 +453,7 @@ public actor MintService {
             cocoLog("⚠️ Token created, but saving the wallet failed (will retry on next save): \(error)")
             try? await proofs.markSpent(inputs.map(\.id), mint: mint)
         }
+        await forget(note)
 
         await history.add(CashuTransaction(
             type: .sendEcash,

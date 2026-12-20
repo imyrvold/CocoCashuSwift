@@ -272,7 +272,10 @@ public actor DepositService {
         var found: [Proof] = []
         for (echo, promise) in zip(echoed, promises) {
             guard let output = byB[echo.B_] else { continue }
-            found += try await blinding.unblind(signatures: [promise], for: [output], mint: deposit.mint)
+            // One signature that does not verify must not hide the others.
+            if let proofs = try? await blinding.unblind(signatures: [promise], for: [output], mint: deposit.mint) {
+                found += proofs
+            }
         }
         guard !found.isEmpty else { return 0 }
 

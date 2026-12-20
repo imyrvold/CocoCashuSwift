@@ -79,7 +79,8 @@ public enum CashuWalletFactory {
             blinding: engine,
             historyURL: storage.historyURL,
             depositRepo: depositRepo,
-            outgoingRepo: outgoingRepo
+            outgoingRepo: outgoingRepo,
+            operationRepo: FilePendingOperationRepository(url: storage.pendingOperationsURL)
         )
         let wallet = ObservableWallet(manager: manager)
         await wallet.refreshAll()

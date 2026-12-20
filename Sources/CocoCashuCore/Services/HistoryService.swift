@@ -21,6 +21,14 @@ public actor HistoryService {
         events.emit(.historyUpdated)
     }
     
+    /// Give a pending entry its final result (a payment that settled later).
+    public func settle(id: UUID, status: CashuTransaction.TransactionStatus, fee: Int64, memo: String?) {
+        guard let index = transactions.firstIndex(where: { $0.id == id }) else { return }
+        transactions[index] = transactions[index].settled(status: status, fee: fee, memo: memo)
+        save()
+        events.emit(.historyUpdated)
+    }
+
     public func fetchAll() -> [CashuTransaction] {
         return transactions
     }

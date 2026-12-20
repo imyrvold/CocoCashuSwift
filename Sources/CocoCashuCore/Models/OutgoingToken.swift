@@ -14,9 +14,12 @@ public struct OutgoingToken: Codable, Sendable, Identifiable, Equatable {
     public let mint: MintURL
     public let memo: String?
     public let createdAt: Date
+    /// The `PendingOperation` of the swap that produced this token, if it was noted.
+    public let operationId: UUID?
 
     public init(id: UUID = UUID(), token: String, amount: Int64, mint: MintURL,
-                memo: String? = nil, createdAt: Date = Date()) {
+                memo: String? = nil, createdAt: Date = Date(), operationId: UUID? = nil) {
+        self.operationId = operationId
         self.id = id
         self.token = token
         self.amount = amount

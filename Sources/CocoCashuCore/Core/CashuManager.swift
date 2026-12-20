@@ -29,7 +29,8 @@ public final class CashuManager: @unchecked Sendable {
     blinding: BlindingEngine,
     historyURL: URL? = nil,
     depositRepo: DepositRepository = InMemoryDepositRepository(),
-    outgoingRepo: OutgoingTokenRepository = InMemoryOutgoingTokenRepository()
+    outgoingRepo: OutgoingTokenRepository = InMemoryOutgoingTokenRepository(),
+    operationRepo: PendingOperationRepository = InMemoryPendingOperationRepository()
   ) {
     events = EventBus()
     history = HistoryService(events: events, fileURL: historyURL)
@@ -39,7 +40,7 @@ public final class CashuManager: @unchecked Sendable {
     let ps = ProofService(proofs: proofRepo, events: events)
     proofService = ps
     quoteService = QuoteService(quotes: quoteRepo, events: events)
-      mintService = MintService(mints: mintRepo, proofs: ps, events: events, api: api, blinding: blinding, history: history, outgoing: outgoingRepo)
+      mintService = MintService(mints: mintRepo, proofs: ps, events: events, api: api, blinding: blinding, history: history, outgoing: outgoingRepo, operations: operationRepo)
     deposits = DepositService(repo: depositRepo, api: api, blinding: blinding, proofs: ps, mints: mintRepo, history: history, events: events)
   }
 

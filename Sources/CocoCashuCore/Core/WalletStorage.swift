@@ -17,6 +17,9 @@ public struct WalletStorage: Sendable {
     /// Tokens created but not yet marked as shared.
     public var outgoingTokensURL: URL { directory.appendingPathComponent("outgoing-tokens.json") }
 
+    /// Notes of requests whose reply has not been dealt with.
+    public var pendingOperationsURL: URL { directory.appendingPathComponent("pending-operations.json") }
+
     public init(directory: URL) {
         self.directory = directory
         let fm = FileManager.default
@@ -88,6 +91,7 @@ public struct WalletStorage: Sendable {
         try? FileManager.default.removeItem(at: mintsURL)
         try? FileManager.default.removeItem(at: depositsURL)
         try? FileManager.default.removeItem(at: outgoingTokensURL)
+        try? FileManager.default.removeItem(at: pendingOperationsURL)
     }
 
     /// Remove state belonging to the OLD seed after a different seed was
@@ -102,6 +106,8 @@ public struct WalletStorage: Sendable {
         // Deposits record outputs derived from the old seed; they cannot be
         // claimed under the new one.
         try? FileManager.default.removeItem(at: depositsURL)
+        // So do the notes of unfinished requests.
+        try? FileManager.default.removeItem(at: pendingOperationsURL)
         // Unshared tokens are KEPT: a token is redeemable by whoever holds it,
         // whatever the seed, so it can still be shared or taken back.
     }
