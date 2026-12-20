@@ -22,6 +22,7 @@ public protocol MintRepository: Sendable {
   func upsert(_ mint: Mint) async throws
   func fetchAll() async throws -> [Mint]
   func fetch(by url: MintURL) async throws -> Mint?
+  func remove(_ url: MintURL) async throws
 }
 
 public protocol QuoteRepository: Sendable {

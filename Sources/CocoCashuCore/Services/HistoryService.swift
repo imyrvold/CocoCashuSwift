@@ -6,11 +6,13 @@ public actor HistoryService {
     
     // Simple file persistence for the demo
     private let fileURL: URL
+    private let gate: StorageGate
 
     /// `fileURL` nil falls back to the standard wallet directory — pass
     /// `WalletStorage.historyURL` so all wallet files share one layout.
-    public init(events: EventBus, fileURL: URL? = nil) {
+    public init(events: EventBus, fileURL: URL? = nil, gate: StorageGate = StorageGate()) {
         self.events = events
+        self.gate = gate
         self.fileURL = fileURL ?? WalletStorage.standard().historyURL
         Task { await load() }
     }
@@ -41,7 +43,7 @@ public actor HistoryService {
             #if os(iOS)
             options.insert(.completeFileProtection)
             #endif
-            try? data.write(to: fileURL, options: options)
+            try? gate.write { try data.write(to: fileURL, options: options) }
         }
     }
     

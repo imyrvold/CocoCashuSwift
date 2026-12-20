@@ -47,6 +47,7 @@ public actor InMemoryProofRepository: ProofRepository {
 ///   store again, so a transient failure heals itself.
 public actor FileProofRepository: ProofRepository {
     private let url: URL
+    private let gate: StorageGate
     private var store: ProofStore
     /// Why the proofs file could not be loaded, or nil if it loaded (or does not
     /// exist yet). Check this at startup and stop: the wallet must not run on an
@@ -55,8 +56,9 @@ public actor FileProofRepository: ProofRepository {
     /// True when the last write failed and memory is ahead of disk.
     public private(set) var hasUnsavedChanges = false
 
-    public init(url: URL) {
+    public init(url: URL, gate: StorageGate = StorageGate()) {
         self.url = url
+        self.gate = gate
         do {
             self.store = try Self.load(from: url)
             self.loadFailure = nil
@@ -119,7 +121,7 @@ public actor FileProofRepository: ProofRepository {
             options.insert(.completeFileProtection)
             #endif
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: url, options: options)
+            try gate.write { try data.write(to: url, options: options) }
             hasUnsavedChanges = false
         } catch {
             hasUnsavedChanges = true
@@ -216,6 +218,7 @@ public actor InMemoryMintRepository: MintRepository {
   public func upsert(_ mint: Mint) async throws { store[mint.id] = mint }
   public func fetchAll() async throws -> [Mint] { Array(store.values) }
   public func fetch(by url: MintURL) async throws -> Mint? { store[url.absoluteString] }
+  public func remove(_ url: MintURL) async throws { store[url.absoluteString] = nil }
 }
 
 /// Disk-backed mint registry: remembers every mint the wallet has interacted
@@ -224,10 +227,12 @@ public actor InMemoryMintRepository: MintRepository {
 /// persistence guarantees as the other file repositories.
 public actor FileMintRepository: MintRepository {
   private let url: URL
+  private let gate: StorageGate
   private var store: [String: Mint]
 
-  public init(url: URL) {
+  public init(url: URL, gate: StorageGate = StorageGate()) {
     self.url = url
+    self.gate = gate
     if let data = try? Data(contentsOf: url),
        let mints = try? JSONDecoder().decode([Mint].self, from: data) {
       self.store = Dictionary(mints.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -242,6 +247,10 @@ public actor FileMintRepository: MintRepository {
   }
   public func fetchAll() async throws -> [Mint] { Array(store.values) }
   public func fetch(by url: MintURL) async throws -> Mint? { store[url.absoluteString] }
+  public func remove(_ url: MintURL) async throws {
+    store[url.absoluteString] = nil
+    persist()
+  }
 
   private func persist() {
     guard let data = try? JSONEncoder().encode(Array(store.values)) else { return }
@@ -250,7 +259,7 @@ public actor FileMintRepository: MintRepository {
     options.insert(.completeFileProtection)
     #endif
     try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try? data.write(to: url, options: options)
+    try? gate.write { try data.write(to: url, options: options) }
   }
 }
 
@@ -292,12 +301,14 @@ public actor InMemoryCounterRepository: CounterRepository {
 /// re-derive secrets the mint has already signed.
 public actor FileCounterRepository: CounterRepository {
   private let url: URL
+  private let gate: StorageGate
   private var counters: [String: Int64]
   /// Why the counters file could not be loaded, or nil.
   public nonisolated let loadFailure: String?
 
-  public init(url: URL) {
+  public init(url: URL, gate: StorageGate = StorageGate()) {
     self.url = url
+    self.gate = gate
     do {
       let data = try Data(contentsOf: url)
       self.counters = try JSONDecoder().decode([String: Int64].self, from: data)
@@ -347,6 +358,6 @@ public actor FileCounterRepository: CounterRepository {
     options.insert(.completeFileProtection)
     #endif
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try data.write(to: url, options: options)
+    try gate.write { try data.write(to: url, options: options) }
   }
 }

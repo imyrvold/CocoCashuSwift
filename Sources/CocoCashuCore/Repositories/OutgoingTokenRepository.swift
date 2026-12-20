@@ -25,12 +25,14 @@ public actor InMemoryOutgoingTokenRepository: OutgoingTokenRepository {
 /// because the next save would otherwise overwrite the only copy of a token.
 public actor FileOutgoingTokenRepository: OutgoingTokenRepository {
     private let url: URL
+    private let gate: StorageGate
     private var store: [UUID: OutgoingToken] = [:]
     /// Why the file could not be loaded, or nil.
     public nonisolated let loadFailure: String?
 
-    public init(url: URL) {
+    public init(url: URL, gate: StorageGate = StorageGate()) {
         self.url = url
+        self.gate = gate
         do {
             let data = try Data(contentsOf: url)
             let tokens = try Self.decoder.decode([OutgoingToken].self, from: data)
@@ -96,6 +98,6 @@ public actor FileOutgoingTokenRepository: OutgoingTokenRepository {
         options.insert(.completeFileProtection)
         #endif
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: options)
+        try gate.write { try data.write(to: url, options: options) }
     }
 }

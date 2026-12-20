@@ -19,19 +19,21 @@ public enum CashuWalletFactory {
         storage: WalletStorage = .standard()
     ) async throws -> ObservableWallet {
         // 1. Disk-backed repositories in the shared wallet directory.
-        let proofRepo = FileProofRepository(url: storage.proofsURL)
+        // One gate for all of them, so the wallet can be closed as a whole.
+        let gate = StorageGate()
+        let proofRepo = FileProofRepository(url: storage.proofsURL, gate: gate)
         let quoteRepo = InMemoryQuoteRepository()
-        let mintRepo = FileMintRepository(url: storage.mintsURL)
+        let mintRepo = FileMintRepository(url: storage.mintsURL, gate: gate)
         // Lightning deposits survive restarts: a paid invoice can only be claimed
         // with its quote ID, so the record must outlive the process.
-        let depositRepo = FileDepositRepository(url: storage.depositsURL)
+        let depositRepo = FileDepositRepository(url: storage.depositsURL, gate: gate)
         // A created token is the only handle on its money until it is handed
         // over, so it is kept on disk until then.
-        let outgoingRepo = FileOutgoingTokenRepository(url: storage.outgoingTokensURL)
+        let outgoingRepo = FileOutgoingTokenRepository(url: storage.outgoingTokensURL, gate: gate)
         // Persistent NUT-13 derivation counter: survives restarts so
         // deterministic secrets are never reused and minted proofs stay
         // restorable from the seed.
-        let counterRepo = FileCounterRepository(url: storage.countersURL)
+        let counterRepo = FileCounterRepository(url: storage.countersURL, gate: gate)
 
         // Stop here if any of them could not be read. Carrying on would show an
         // empty wallet and overwrite the proofs, or restart the counters at zero
@@ -80,7 +82,8 @@ public enum CashuWalletFactory {
             historyURL: storage.historyURL,
             depositRepo: depositRepo,
             outgoingRepo: outgoingRepo,
-            operationRepo: FilePendingOperationRepository(url: storage.pendingOperationsURL)
+            operationRepo: FilePendingOperationRepository(url: storage.pendingOperationsURL, gate: gate),
+            storageGate: gate
         )
         let wallet = ObservableWallet(manager: manager)
         await wallet.refreshAll()

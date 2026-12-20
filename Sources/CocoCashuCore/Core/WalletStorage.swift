@@ -51,6 +51,11 @@ public struct WalletStorage: Sendable {
 
     public var needsScan: Bool { FileManager.default.fileExists(atPath: needsScanURL.path) }
 
+    /// Ask for a scan of the mints at the next open (see `needsScan`).
+    public func markNeedsScan() {
+        try? Data().write(to: needsScanURL, options: [.atomic])
+    }
+
     public func clearNeedsScan() {
         try? FileManager.default.removeItem(at: needsScanURL)
     }

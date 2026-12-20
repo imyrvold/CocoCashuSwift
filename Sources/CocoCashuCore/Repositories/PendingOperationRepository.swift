@@ -24,10 +24,12 @@ public actor InMemoryPendingOperationRepository: PendingOperationRepository {
 /// user out of their wallet.
 public actor FilePendingOperationRepository: PendingOperationRepository {
     private let url: URL
+    private let gate: StorageGate
     private var store: [UUID: PendingOperation] = [:]
 
-    public init(url: URL) {
+    public init(url: URL, gate: StorageGate = StorageGate()) {
         self.url = url
+        self.gate = gate
         if let data = try? Data(contentsOf: url),
            let operations = try? Self.decoder.decode([PendingOperation].self, from: data) {
             store = Dictionary(operations.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
@@ -76,6 +78,6 @@ public actor FilePendingOperationRepository: PendingOperationRepository {
         options.insert(.completeFileProtection)
         #endif
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: options)
+        try gate.write { try data.write(to: url, options: options) }
     }
 }

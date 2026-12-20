@@ -19,6 +19,8 @@ public final class CashuManager: @unchecked Sendable {
   public let mintRepo: MintRepository
   private var plugins: [CashuPlugin] = []
   public let history: HistoryService
+  /// Shared by this wallet's file repositories; see `close()`.
+  public let storageGate: StorageGate
 
   public init(
     proofRepo: ProofRepository,
@@ -30,10 +32,12 @@ public final class CashuManager: @unchecked Sendable {
     historyURL: URL? = nil,
     depositRepo: DepositRepository = InMemoryDepositRepository(),
     outgoingRepo: OutgoingTokenRepository = InMemoryOutgoingTokenRepository(),
-    operationRepo: PendingOperationRepository = InMemoryPendingOperationRepository()
+    operationRepo: PendingOperationRepository = InMemoryPendingOperationRepository(),
+    storageGate: StorageGate = StorageGate()
   ) {
     events = EventBus()
-    history = HistoryService(events: events, fileURL: historyURL)
+    self.storageGate = storageGate
+    history = HistoryService(events: events, fileURL: historyURL, gate: storageGate)
     self.blinding = blinding
     self.counterRepo = counterRepo
     self.mintRepo = mintRepo
@@ -58,6 +62,14 @@ public final class CashuManager: @unchecked Sendable {
         }
       }
     }
+  }
+
+  /// Stop this wallet writing to its files, for good. Call before the files
+  /// are reset or handed to a new wallet. Returns once no write is in
+  /// progress. Work still in flight fails with a storage error instead of
+  /// saving; nothing it holds can reach the disk afterwards.
+  public func close() {
+    storageGate.close()
   }
 
   public func dispose() {
