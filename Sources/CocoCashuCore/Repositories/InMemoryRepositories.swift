@@ -263,17 +263,6 @@ public actor FileMintRepository: MintRepository {
   }
 }
 
-public actor InMemoryQuoteRepository: QuoteRepository {
-  private var store: [QuoteId: Quote] = [:]
-  public init() {}
-  public func insert(_ q: Quote) async throws { store[q.id] = q }
-  public func update(_ q: Quote) async throws { store[q.id] = q }
-  public func fetch(id: QuoteId) async throws -> Quote? { store[id] }
-  public func fetchPending(mint: MintURL?) async throws -> [Quote] {
-    store.values.filter { $0.status == .pending && (mint == nil || $0.mint == mint!) }
-  }
-}
-
 /// In-memory NUT-13 counter — **for tests only**. It resets to 0 every launch, so
 /// using it in production GUARANTEES derivation-index reuse (same secret + blinding
 /// factor derived twice → the mint rejects the duplicate, or funds become

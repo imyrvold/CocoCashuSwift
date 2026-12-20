@@ -1,36 +1,28 @@
 import Foundation
-import CocoCashuCore
 
-enum MintExecError: Error { case requiresBlinding(String) }
+/// What a token says about itself, read without contacting any mint.
+public struct TokenSummary: Sendable, Equatable {
+    public let mint: URL
+    public let amount: Int64
+}
 
-public final class MintCoordinator {
-    public let manager: CashuManager
-    public let api: MintAPI
-    public let blinding: BlindingEngine
-    
-    public init(manager: CashuManager, api: MintAPI, blinding: BlindingEngine) {
-        self.manager = manager
-        self.api = api
-        self.blinding = blinding
-    }
-    
-    // Lightning deposits live in Core (`CashuManager.deposits`, `DepositService`):
-    // the quote is saved to disk, survives restarts, and a lost mint reply is
-    // recovered. The in-memory quote flow that used to be here is gone.
+/// Receiving ecash: a pasted or scanned token is swapped at its own mint for
+/// fresh proofs that only this wallet knows.
+///
+/// There is no DLEQ check on the incoming proofs, on purpose: the swap happens
+/// at once and the mint itself decides whether they are good. The signatures
+/// the mint returns ARE checked (`unblind`). A DLEQ check on incoming proofs
+/// would only matter for holding a token without swapping it, which this wallet
+/// never does.
+public extension CashuManager {
 
     // MARK: - Receive (Swap) Logic
-
-    /// What a token says about itself, read without contacting any mint.
-    public struct TokenSummary: Sendable {
-        public let mint: URL
-        public let amount: Int64
-    }
 
     /// Read a token's mint and face value without receiving it, so the user can
     /// be asked before ecash from an unfamiliar mint is accepted. Throws for
     /// anything `receive` would refuse to parse.
-    public func summary(ofToken token: String) throws -> TokenSummary {
-        let (proofs, mintUrl) = try parseToken(token)
+    func summary(ofToken token: String) throws -> TokenSummary {
+        let (proofs, mintUrl) = try TokenParser.parse(token)
         var total: Int64 = 0
         for p in proofs {
             guard p.amount > 0 else { throw CashuError.invalidToken }
@@ -41,12 +33,16 @@ public final class MintCoordinator {
         return TokenSummary(mint: MintSelection.canonical(mintUrl), amount: total)
     }
 
-    public func receive(token: String) async throws {
+    /// Swap `token` into the wallet. Returns the amount received, after the
+    /// mint's swap fee.
+    @discardableResult
+    func receive(token: String) async throws -> Int64 {
+        let api = mintService.api
         cocoLog("📥 RECEIVE: Processing token...")
         
         // 1. Parse the Token
         // We decode the string to get the proofs and the Mint URL.
-        let (parsedProofs, parsedMint) = try parseToken(token)
+        let (parsedProofs, parsedMint) = try TokenParser.parse(token)
         // One spelling per mint from here on (see `MintSelection.canonical`).
         let mintUrl = MintSelection.canonical(parsedMint)
         let proofs = parsedProofs.map { proof -> Proof in
@@ -84,7 +80,7 @@ public final class MintCoordinator {
         
         // 4. Split into powers of 2 (Standard Cashu Logic)
         // e.g. If amountToReceive is 3, this returns [1, 2]
-        let outputAmounts = splitIntoPowersOf2(amountToReceive)
+        let outputAmounts = TokenParser.splitIntoPowersOf2(amountToReceive)
 
         // 5-7. Blind → Swap → Unblind, with self-healing on output collisions.
         // If the mint reports our blinded outputs as already-signed/pending (NUT-13
@@ -98,14 +94,14 @@ public final class MintCoordinator {
                 // Noted before the swap leaves: if the reply is lost, the token is
                 // spent at the mint and these outputs are the only way to the
                 // money. Reconciliation fetches their signatures later.
-                let note = await manager.mintService.beginReceive(mint: mintUrl, outputs: blindedOutputs, amount: amountToReceive)
+                let note = await mintService.beginReceive(mint: mintUrl, outputs: blindedOutputs, amount: amountToReceive)
                 let signatures: [BlindSignatureDTO]
                 do {
                     signatures = try await api.swap(mint: mintUrl, inputs: proofs, outputs: blindedOutputs)
                 } catch {
                     // Refused or never sent: nothing to recover. Anything else
                     // (timeout, dropped reply) keeps the note.
-                    if error.provesRequestNotExecuted { await manager.mintService.endOperation(id: note) }
+                    if error.provesRequestNotExecuted { await mintService.endOperation(id: note) }
                     throw error
                 }
                 let newProofs = try await blinding.unblind(signatures: signatures, for: blindedOutputs, mint: mintUrl)
@@ -116,19 +112,19 @@ public final class MintCoordinator {
                     throw CashuError.protocolError("The mint did not sign the amounts that were requested")
                 }
 
-                try await manager.proofService.addNew(newProofs)
-                await manager.mintService.endOperation(id: note)
+                try await proofService.addNew(newProofs)
+                await mintService.endOperation(id: note)
                 // Remember this mint: multi-mint operations (scan-all,
                 // reconcile-all, balance breakdown) must find it later even if
                 // these proofs get spent.
-                await manager.registerMint(mintUrl)
-                await manager.history.add(CashuTransaction(type: .receiveEcash, amount: amountToReceive, fee: estimatedFee, memo: "Received Ecash", status: .success))
-                manager.events.emit(.proofsUpdated(mint: mintUrl))
+                await registerMint(mintUrl)
+                await history.add(CashuTransaction(type: .receiveEcash, amount: amountToReceive, fee: estimatedFee, memo: "Received Ecash", status: .success))
+                events.emit(.proofsUpdated(mint: mintUrl))
                 cocoLog("✅ CLAIM COMPLETE: Added \(amountToReceive) sats to wallet.")
-                return
+                return amountToReceive
             } catch {
                 lastError = error
-                if Self.isOutputCollision(error), attempt < maxAttempts {
+                if TokenParser.isOutputCollision(error), attempt < maxAttempts {
                     cocoLog("⚠️ RECEIVE: outputs collided (attempt \(attempt)/\(maxAttempts)) — retrying with fresh derivation indices…")
                     continue
                 }
@@ -137,10 +133,13 @@ public final class MintCoordinator {
         }
         throw lastError ?? CashuError.network("Receive failed after \(maxAttempts) attempts")
     }
+}
 
+/// Reading untrusted token text.
+enum TokenParser {
     /// True when the mint rejects our *outputs* as already-signed or pending
     /// (NUT-13 index reuse), which a fresh re-derivation can recover from.
-    private static func isOutputCollision(_ error: Error) -> Bool {
+    static func isOutputCollision(_ error: Error) -> Bool {
         // Prefer the mint's typed NUT error code; the text match below is only a
         // fallback for mints that omit `code` from the error body.
         if let code = error.mintErrorCode { return code == 11004 || code == 10002 }
@@ -160,7 +159,7 @@ public final class MintCoordinator {
     private static let maxTokenLength = 100_000
     private static let maxProofCount = 512
 
-    private func parseToken(_ token: String) throws -> ([Proof], URL) {
+    static func parse(_ token: String) throws -> ([Proof], URL) {
         // 1. Basic Validation
         guard token.count > 6, token.count <= Self.maxTokenLength else {
             throw CashuError.invalidToken
@@ -177,7 +176,7 @@ public final class MintCoordinator {
         return try parseTokenV3(token)
     }
 
-    private func parseTokenV4(_ token: String) throws -> ([Proof], URL) {
+    private static func parseTokenV4(_ token: String) throws -> ([Proof], URL) {
         let decoded = try TokenV4Helper.deserialize(token)
         guard decoded.proofs.count <= Self.maxProofCount,
               let url = URL(string: decoded.mint) else {
@@ -203,7 +202,7 @@ public final class MintCoordinator {
         return (proofs, url)
     }
 
-    private func parseTokenV3(_ token: String) throws -> ([Proof], URL) {
+    private static func parseTokenV3(_ token: String) throws -> ([Proof], URL) {
         // Remove Prefix & Base64 Decode
         let idx = token.index(token.startIndex, offsetBy: 6) // Skip "cashuA"
         let b64 = String(token[idx...])
@@ -268,7 +267,7 @@ public final class MintCoordinator {
         return (proofs, url)
     }
     
-    private func splitIntoPowersOf2(_ amount: Int64) -> [Int64] {
+    static func splitIntoPowersOf2(_ amount: Int64) -> [Int64] {
         var parts: [Int64] = []
         var v = amount
         var power: Int64 = 1

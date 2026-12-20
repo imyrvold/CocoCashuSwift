@@ -22,7 +22,6 @@ public enum CashuWalletFactory {
         // One gate for all of them, so the wallet can be closed as a whole.
         let gate = StorageGate()
         let proofRepo = FileProofRepository(url: storage.proofsURL, gate: gate)
-        let quoteRepo = InMemoryQuoteRepository()
         let mintRepo = FileMintRepository(url: storage.mintsURL, gate: gate)
         // Lightning deposits survive restarts: a paid invoice can only be claimed
         // with its quote ID, so the record must outlive the process.
@@ -67,15 +66,16 @@ public enum CashuWalletFactory {
         }
 
         // 3. Blinding engine bound to the seed and the persistent counter.
-        let engine = CocoBlindingEngine(seed: seedData, counterRepo: counterRepo) { mintURL in
-            try await RealMintAPI(baseURL: mintURL).fetchKeyset()
-        }
+        let engine = CocoBlindingEngine(
+            seed: seedData, counterRepo: counterRepo,
+            fetchKeyset: { mintURL in try await RealMintAPI(baseURL: mintURL).fetchKeyset() },
+            fetchKeysetById: { mintURL, id in try await RealMintAPI(baseURL: mintURL).fetchKeyset(mint: mintURL, id: id) }
+        )
 
         // 4. Manager + observable wallet.
         let manager = CashuManager(
             proofRepo: proofRepo,
             mintRepo: mintRepo,
-            quoteRepo: quoteRepo,
             counterRepo: counterRepo,
             api: api,
             blinding: engine,

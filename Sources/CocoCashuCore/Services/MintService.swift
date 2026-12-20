@@ -3,16 +3,13 @@ import Foundation
 
 public protocol MintAPI: Sendable {
     func requestMintQuote(mint: MintURL, amount: Int64) async throws -> (invoice: String, expiresAt: Date?, quoteId: String?)
-    func checkQuoteStatus(mint: MintURL, invoice: String) async throws -> QuoteStatus
     /// NUT-04: the state of a mint quote (unpaid / paid / issued) at `mint`.
     func checkMintQuote(mint: MintURL, quoteId: String) async throws -> MintQuoteState
-    func requestTokens(mint: MintURL, for invoice: String) async throws -> [Proof]
     func requestTokens(quoteId: String, blindedMessages: [BlindedOutput], mint: MintURL) async throws -> [BlindSignatureDTO]
     func requestMeltQuote(mint: MintURL, amount: Int64, destination: String) async throws -> (quoteId: String, feeReserve: Int64, quotedAmount: Int64?)
     func executeMelt(mint: MintURL, quoteId: String, inputs: [Proof], outputs: [BlindedOutput]) async throws -> (preimage: String, change: [BlindSignatureDTO]?)
     func checkMeltQuote(mint: MintURL, quoteId: String) async throws -> (state: MeltState, change: [BlindSignatureDTO]?)
     func swap(mint: MintURL, inputs: [Proof], outputs: [BlindedOutput]) async throws -> [BlindSignatureDTO]
-    func mint(quoteId: String, outputs: [BlindedOutput]) async throws -> [BlindSignatureDTO]
     /// NUT-09 restore. Returns the mint's echoed `outputs` (the matched blinded
     /// messages, in response order) alongside the `promises` (blind signatures).
     /// `outputs[i].B_` identifies which submitted output `promises[i]` belongs to,
@@ -30,9 +27,6 @@ public protocol MintAPI: Sendable {
 
     /// NUT-02: Fetch the active keyset including fee information
     func fetchKeyset() async throws -> Keyset
-    
-    /// NUT-02: Check the fee for a specific number of inputs
-    func checkFees(forInputCount numInputs: Int) async throws -> Int64
 }
 
 public actor MintService {
@@ -54,11 +48,6 @@ public actor MintService {
         self.outgoing = outgoing
         self.operations = operations
     }
-    public func syncMints() async throws {
-        // hook for fetching/updating mint metadata if needed
-        for mint in try await mints.fetchAll() { events.emit(.mintSynced(mint.base)) }
-    }
-    
     /// After invoice is paid, fetch minted proofs (receive tokens).
     
     /// Ceiling on the melt fee reserve this wallet will sign inputs for without

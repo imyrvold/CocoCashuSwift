@@ -65,6 +65,36 @@ final class WalletLifecycleTests: XCTestCase {
         XCTAssertTrue(wallet.manager.storageGate.isClosed)
     }
 
+    // MARK: Recovery phrase
+
+    /// The seed a recovery phrase turns into must never change: it is the
+    /// wallet. Pinned so that an update of the BIP39 dependency cannot quietly
+    /// give existing users a different (empty) wallet. Expected values computed
+    /// independently with Python's hashlib (PBKDF2-HMAC-SHA512, salt
+    /// "mnemonic", 2048 rounds).
+    func testRecoveryPhraseStillGivesTheSameSeed() throws {
+        let vectors = [
+            (Array(repeating: "abandon", count: 11) + ["about"],
+             "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4"),
+            ("legal winner thank year wave sausage worth useful legal winner thank yellow".components(separatedBy: " "),
+             "878386efb78845b3355bd15ea4d39ef97d179cb712b77d5c12b6be415fffeffe5f377ba02bf3f8544ab800b955e51fbff09828f682052a20faa6addbbddfb096"),
+        ]
+        for (phrase, expected) in vectors {
+            XCTAssertTrue(SeedManager.shared.isValid(phrase))
+            let seed = try SeedManager.shared.seed(from: phrase)
+            XCTAssertEqual(seed.map { String(format: "%02x", $0) }.joined(), expected)
+        }
+    }
+
+    func testBadRecoveryPhrasesAreRefused() {
+        let good = Array(repeating: "abandon", count: 11) + ["about"]
+        XCTAssertFalse(SeedManager.shared.isValid(Array(repeating: "abandon", count: 12)), "bad checksum")
+        XCTAssertFalse(SeedManager.shared.isValid(Array(good.dropLast())), "11 words")
+        XCTAssertFalse(SeedManager.shared.isValid(Array(good.dropLast()) + ["notaword"]))
+        XCTAssertFalse(SeedManager.shared.isValid([]))
+        XCTAssertThrowsError(try SeedManager.shared.seed(from: Array(repeating: "abandon", count: 12)))
+    }
+
     // MARK: Mint addresses
 
     func testParseMintAddress() throws {

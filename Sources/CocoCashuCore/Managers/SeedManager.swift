@@ -61,7 +61,7 @@ public final class SeedManager: @unchecked Sendable {
     // 3. Get Seed Data (Words -> Binary)
     public func seed(from phrase: [String]) throws -> Data {
         let mnemonic = try BIP39.Mnemonic(phrase: phrase)
-        return Data(mnemonic.seed)
+        return Data(try mnemonic.seed())
     }
     
     // 4. Save to Keychain

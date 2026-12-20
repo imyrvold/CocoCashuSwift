@@ -492,7 +492,7 @@ final class CocoCashuCoreTests: XCTestCase {
 
   private func makeVectorEngine(keysetID: String) throws -> CocoBlindingEngine {
     let mnemonic = try BIP39.Mnemonic(phrase: Self.nut13Mnemonic.components(separatedBy: " "))
-    let seed = Data(mnemonic.seed)
+    let seed = Data(try mnemonic.seed())
     let keyset = Keyset(id: keysetID, keys: [1: "02aa"])
     return CocoBlindingEngine(seed: seed, counterRepo: InMemoryCounterRepository()) { _ in keyset }
   }
@@ -576,10 +576,10 @@ final class CocoCashuCoreTests: XCTestCase {
     XCTAssertEqual(derived.count, 16)
 
     // Self-consistent keyset validates; a lying ID of valid v00 shape does not.
-    XCTAssertTrue(Keyset.isValidV00Id(derived, rawKeys: rawKeys))
-    XCTAssertFalse(Keyset.isValidV00Id("00deadbeefdead00", rawKeys: rawKeys))
-    // Non-v00 ids are (for now) not checkable and must not be rejected.
-    XCTAssertTrue(Keyset.isValidV00Id("015ba18a8adcd02e715a58358eb618da4a4b3791151a4bee5e968bb88406ccf76a", rawKeys: rawKeys))
+    XCTAssertNoThrow(try Keyset.verifyId(derived, rawKeys: rawKeys, unit: "sat", inputFeePPK: 0, finalExpiry: nil))
+    XCTAssertThrowsError(try Keyset.verifyId("00deadbeefdead00", rawKeys: rawKeys, unit: "sat", inputFeePPK: 0, finalExpiry: nil))
+    // A version-01 ID is checked too, and this one is not the ID of these keys.
+    XCTAssertThrowsError(try Keyset.verifyId("015ba18a8adcd02e715a58358eb618da4a4b3791151a4bee5e968bb88406ccf76a", rawKeys: rawKeys, unit: "sat", inputFeePPK: 0, finalExpiry: nil))
   }
 
   /// Regression: mints publish 64 denominations up to 2^63 (9223372036854775808),
@@ -594,7 +594,7 @@ final class CocoCashuCoreTests: XCTestCase {
       "9223372036854775808": "02a9acc1e48c25eeeb9289b5031cc57da9fe72f3fe2861d264bdc074209b107ba2",
     ]
     XCTAssertEqual(Keyset.deriveV00Id(rawKeys: rawKeys), "00e7ce2799825ee6")
-    XCTAssertTrue(Keyset.isValidV00Id("00e7ce2799825ee6", rawKeys: rawKeys))
+    XCTAssertNoThrow(try Keyset.verifyId("00e7ce2799825ee6", rawKeys: rawKeys, unit: "sat", inputFeePPK: 0, finalExpiry: nil))
   }
 
   // MARK: - NUT-00 V4 (cashuB) token deserialization

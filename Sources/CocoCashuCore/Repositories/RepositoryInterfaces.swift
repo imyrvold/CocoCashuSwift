@@ -25,13 +25,6 @@ public protocol MintRepository: Sendable {
   func remove(_ url: MintURL) async throws
 }
 
-public protocol QuoteRepository: Sendable {
-  func insert(_ q: Quote) async throws
-  func update(_ q: Quote) async throws
-  func fetch(id: QuoteId) async throws -> Quote?
-  func fetchPending(mint: MintURL?) async throws -> [Quote]
-}
-
 /// Tracks the NUT-13 deterministic-secret derivation index per keyset scope.
 /// Indices start at 0 and must NEVER be reused, otherwise the same secret is
 /// derived twice and the mint rejects the duplicate (or funds become ambiguous).

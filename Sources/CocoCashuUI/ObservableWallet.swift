@@ -10,7 +10,6 @@ private final class WeakBox<T: AnyObject>: @unchecked Sendable { weak var value:
 @Observable
 public final class ObservableWallet {
   public private(set) var proofsByMint: [String: [Proof]] = [:]
-  public private(set) var quotes: [Quote] = []
   public private(set) var transactions: [CashuTransaction] = []
   /// Lightning deposits still waiting for payment or for their tokens, newest first.
   public private(set) var openDeposits: [Deposit] = []
@@ -42,17 +41,10 @@ public final class ObservableWallet {
       // Persistence is owned by a single writer at the composition root
       // (CashuBootstrap.saveWallet), which writes from the repository source of
       // truth with file protection. Writing here too raced on the same file.
-    case .quoteUpdated(let q):
-      if let idx = quotes.firstIndex(where: { $0.id == q.id }) { quotes[idx] = q }
-      else { quotes.append(q) }
     case .depositsUpdated:
       await refreshDeposits()
     case .outgoingTokensUpdated:
       await refreshOutgoingTokens()
-    case .mintSynced:
-      break
-    case .quoteExecuted:
-        break
     }
   }
     

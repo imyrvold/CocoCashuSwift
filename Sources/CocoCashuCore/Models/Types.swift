@@ -1,11 +1,9 @@
 import Foundation
-import secp256k1_bindings
+import libsecp256k1
 import CryptoKit
 
 public typealias MintURL = URL
 public typealias ProofId = UUID
-public typealias QuoteId = UUID
-public typealias TokenId = UUID
 
 
 /// NUT-05 melt quote settlement state.
@@ -156,7 +154,11 @@ public struct Keyset: Codable, Sendable, Hashable {
   /// is taken to be sats), the active one if the mint says which is active.
   /// Returns an index into `keysets`, or nil when the mint has no sat keyset.
   public static func chooseSatKeyset(_ keysets: [(id: String?, unit: String?, active: Bool?)]) -> Int? {
-    let sats = keysets.indices.filter { keysets[$0].unit == nil || keysets[$0].unit?.lowercased() == "sat" }
+    let sats = keysets.indices.filter {
+      (keysets[$0].unit == nil || keysets[$0].unit?.lowercased() == "sat")
+        // An ID of a version this wallet cannot check is not a candidate.
+        && (keysets[$0].id.map(isSupportedId) ?? true)
+    }
     return sats.first { keysets[$0].active == true } ?? sats.first { keysets[$0].active != false } ?? sats.first
   }
 
@@ -190,13 +192,61 @@ public struct Keyset: Codable, Sendable, Hashable {
     return "00" + hex.prefix(14)
   }
 
-  /// Verify a claimed keyset ID against the RAW keys a mint served (NUT-02).
-  /// Only version-00 IDs are currently checkable (version-01 IDs hash the
-  /// unit/fee/expiry fields, which this model does not carry yet); other
-  /// versions return true (not checked).
-  public static func isValidV00Id(_ id: String, rawKeys: [String: String]) -> Bool {
-    guard id.hasPrefix("00"), id.count == 16 else { return true } // not a v00 id — skip
-    return deriveV00Id(rawKeys: rawKeys) == id.lowercased()
+  /// NUT-02 version-01 keyset ID: SHA256 over
+  /// `amount:pubkey,amount:pubkey,…|unit:<unit>[|input_fee_ppk:<n>][|final_expiry:<n>]`
+  /// (keys sorted by amount, hex in lower case, fee and expiry left out when
+  /// absent or zero), as 64 hex characters after the prefix "01".
+  ///
+  /// Unlike version 00, this ID also commits to the unit and the fee rate, so
+  /// a mint cannot quote one fee in `/v1/keysets` and sign under another.
+  /// Checked against the live keysets of cashu.cz, mint.minibits.cash and
+  /// testnut.cashu.space (2026-12-20); one of them is a test vector.
+  public static func deriveV01Id(rawKeys: [String: String], unit: String,
+                                 inputFeePPK: Int64?, finalExpiry: Int64?) -> String? {
+    var parsed: [(amount: UInt64, keyHex: String)] = []
+    parsed.reserveCapacity(rawKeys.count)
+    for (amountStr, keyHex) in rawKeys {
+      guard let amount = UInt64(amountStr), Data(hex: keyHex) != nil else { return nil }
+      parsed.append((amount, keyHex.lowercased()))
+    }
+    var preimage = parsed.sorted { $0.amount < $1.amount }
+      .map { "\($0.amount):\($0.keyHex)" }
+      .joined(separator: ",")
+    preimage += "|unit:\(unit.lowercased())"
+    if let inputFeePPK, inputFeePPK != 0 { preimage += "|input_fee_ppk:\(inputFeePPK)" }
+    if let finalExpiry, finalExpiry != 0 { preimage += "|final_expiry:\(finalExpiry)" }
+    let digest = SHA256.hash(data: Data(preimage.utf8))
+    return "01" + digest.map { String(format: "%02x", $0) }.joined()
+  }
+
+  /// Whether this wallet can use a keyset with this ID at all: version 00
+  /// (8 bytes) or version 01 (33 bytes). Anything else is refused, because its
+  /// keys cannot be checked against the ID. That includes version 02, whose
+  /// keys are on a different curve, and the base64 IDs of very old mints.
+  public static func isSupportedId(_ id: String) -> Bool {
+    let lower = id.lowercased()
+    guard lower.allSatisfy(\.isHexDigit) else { return false }
+    return (lower.count == 16 && lower.hasPrefix("00")) || (lower.count == 66 && lower.hasPrefix("01"))
+  }
+
+  /// Verify a keyset ID against the RAW keys (and, for version 01, the unit,
+  /// fee rate and expiry) the mint served with it. A mismatch means the keys
+  /// do not belong to the advertised keyset: the mint may be handing different
+  /// users different keys under one ID, which would let it tell their proofs
+  /// apart. Throws for a mismatch and for an ID version this wallet cannot
+  /// check.
+  public static func verifyId(_ id: String, rawKeys: [String: String], unit: String?,
+                              inputFeePPK: Int64?, finalExpiry: Int64?) throws {
+    let lower = id.lowercased()
+    guard isSupportedId(lower) else {
+      throw CashuError.protocolError("Keyset ID '\(id)' is of a version this wallet does not support")
+    }
+    let derived = lower.hasPrefix("00")
+      ? deriveV00Id(rawKeys: rawKeys)
+      : deriveV01Id(rawKeys: rawKeys, unit: unit ?? "sat", inputFeePPK: inputFeePPK, finalExpiry: finalExpiry)
+    guard derived == lower else {
+      throw CashuError.protocolError("Keyset ID '\(id)' does not match the keys served with it (NUT-02)")
+    }
   }
 }
 

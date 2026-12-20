@@ -1,13 +1,13 @@
 {
-  "originHash" : "cc0b91b53e911581b7a1342bc8f93dfe866f65c8b1f5463a6f6c9beea08853af",
+  "originHash" : "e611356aaadf63febbc2ffba6d1356e30c5a30f9e0015579c837b0e1225f8df1",
   "pins" : [
     {
       "identity" : "bip39",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/pengpengliu/BIP39",
       "state" : {
-        "revision" : "e79bd90275e50643cf8f97208ffa536d0def3ec7",
-        "version" : "1.0.1"
+        "revision" : "4948b8b47072dad519f4e2c2b946b0a2d8238dc0",
+        "version" : "1.0.2"
       }
     },
     {
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/GigaBitcoin/secp256k1.swift",
       "state" : {
-        "revision" : "dcbf99a591ca320ba44e8fc5ae8eeb960589417f",
-        "version" : "0.2.0"
+        "revision" : "ba04e9db3567bf345af7334b8e9be5727a73cc42",
+        "version" : "0.25.1"
       }
     }
   ],

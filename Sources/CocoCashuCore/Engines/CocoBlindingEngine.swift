@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 // Ensure you import the C-secp256k1 library if exposed, or your internal wrapper
- import secp256k1_bindings
+ import libsecp256k1
 
 public actor CocoBlindingEngine: BlindingEngine {
     // MARK: - Dependencies
@@ -9,6 +9,10 @@ public actor CocoBlindingEngine: BlindingEngine {
     private let masterKey: HDKey
     public typealias KeysetFetcher = @Sendable (MintURL) async throws -> Keyset
     private let fetchKeyset: KeysetFetcher
+    /// Fetches one particular keyset of a mint, for unblinding against a
+    /// keyset that is no longer the active one.
+    public typealias KeysetByIdFetcher = @Sendable (MintURL, String) async throws -> Keyset
+    private let fetchKeysetById: KeysetByIdFetcher?
 
     // Persistent NUT-13 derivation counter, scoped per keyset. Reserving indices
     // here (instead of using random secrets) is what makes minted proofs
@@ -16,19 +20,24 @@ public actor CocoBlindingEngine: BlindingEngine {
     private let counterRepo: CounterRepository
 
     // Internal storage for unblinding handles (keep this in memory per session).
-    // Keysets are cached PER MINT: a single global slot meant interleaved flows
-    // against two mints could unblind against the wrong mint's public keys —
-    // producing invalid proofs after the inputs were already spent.
+    // Keysets are cached per mint AND keyset ID. Signatures are unblinded
+    // with the keys of the keyset the outputs were made for, never with
+    // "whatever this mint served last": after a mint rotates its keyset, or
+    // with two flows on two mints interleaved, the other keys would produce
+    // invalid proofs after the inputs were already spent.
     private actor Store {
         private var keysets: [String: Keyset] = [:]
 
-        func setKeyset(_ ks: Keyset, for mint: MintURL) { keysets[mint.absoluteString] = ks }
-        func getKeyset(for mint: MintURL) -> Keyset? { keysets[mint.absoluteString] }
+        private func key(_ mint: MintURL, _ id: String) -> String { "\(mint.absoluteString)|\(id)" }
+        func setKeyset(_ ks: Keyset, for mint: MintURL) { keysets[key(mint, ks.id)] = ks }
+        func getKeyset(for mint: MintURL, id: String) -> Keyset? { keysets[key(mint, id)] }
     }
     private let store = Store()
     
     // MARK: - Init
-    public init(seed: Data, counterRepo: CounterRepository, fetchKeyset: @escaping KeysetFetcher) {
+    public init(seed: Data, counterRepo: CounterRepository, fetchKeyset: @escaping KeysetFetcher,
+                fetchKeysetById: KeysetByIdFetcher? = nil) {
+        self.fetchKeysetById = fetchKeysetById
         self.seed = seed
         self.masterKey = HDKey(seed: seed)
         self.counterRepo = counterRepo
@@ -202,9 +211,16 @@ public actor CocoBlindingEngine: BlindingEngine {
     // MARK: - Unblinding
     public func unblind(signatures: [BlindSignatureDTO], for inputs: [BlindedOutput], mint: MintURL) async throws -> [Proof] {
 
-        var ks = await store.getKeyset(for: mint)
-        if ks == nil { ks = try? await fetchKeyset(mint) }
-        guard let keyset = ks else { throw NSError(domain: "Blinding", code: -21, userInfo: [NSLocalizedDescriptionKey: "Missing keyset"]) }
+        guard let keysetId = inputs.first?.id else {
+            guard signatures.isEmpty else {
+                throw CashuError.protocolError("Mint returned signatures although no outputs were sent")
+            }
+            return []
+        }
+        guard inputs.allSatisfy({ $0.id == keysetId }) else {
+            throw CashuError.protocolError("Outputs of more than one keyset cannot be unblinded together")
+        }
+        let keyset = try await keyset(for: mint, id: keysetId)
 
         // Pair signatures to inputs strictly BY INDEX: the protocol requires the
         // mint to return signatures in request order, and outputs routinely contain
@@ -290,6 +306,21 @@ public actor CocoBlindingEngine: BlindingEngine {
         return results
     }
     
+    /// The keys of keyset `id` at `mint`: from the cache, else the active
+    /// keyset if that is the one, else fetched by ID.
+    private func keyset(for mint: MintURL, id: String) async throws -> Keyset {
+        if let cached = await store.getKeyset(for: mint, id: id) { return cached }
+        if let active = try? await fetchKeyset(mint) {
+            await store.setKeyset(active, for: mint)
+            if active.id == id { return active }
+        }
+        if let fetchKeysetById, let specific = try? await fetchKeysetById(mint, id), specific.id == id {
+            await store.setKeyset(specific, for: mint)
+            return specific
+        }
+        throw CashuError.protocolError("The keys of keyset \(id) could not be fetched from the mint")
+    }
+
     /// Derives blinded messages for a specific set of indices.
     /// Used for restoring wallet funds (checking if these indices were used).
     public func deriveForRestore(indices: [UInt32], mint: MintURL, keysetID: String) async throws -> (outputs: [BlindedOutput], secrets: [UInt32: (Data, Data)]) {

@@ -1,6 +1,4 @@
-
 import Foundation
-import CocoCashuCore
 
 public struct RealMintAPI: MintAPI, Sendable {
     public let baseURL: URL
@@ -70,24 +68,6 @@ public struct RealMintAPI: MintAPI, Sendable {
         }
     }
     
-    /// Tolerant mint-quote status decode. Legacy mints return `{"paid": bool}`;
-    /// modern NUT-04 mints return `{"state": "UNPAID"|"PAID"|"ISSUED"}` and no `paid`.
-    struct StatusResponse: Decodable {
-        public let paid: Bool
-        enum CodingKeys: String, CodingKey { case paid, state }
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            if let p = try? c.decode(Bool.self, forKey: .paid) {
-                paid = p
-            } else if let s = try? c.decode(String.self, forKey: .state) {
-                let up = s.uppercased()
-                paid = (up == "PAID" || up == "ISSUED")
-            } else {
-                paid = false
-            }
-        }
-    }
-    
     /// NUT-04 mint quote state. Modern mints send `state`; legacy ones send
     /// `paid: Bool` (optionally with `issued: Bool`).
     struct MintQuoteStateResponse: Decodable {
@@ -111,45 +91,6 @@ public struct RealMintAPI: MintAPI, Sendable {
         }
     }
 
-    struct MintTokenResponse: Decodable {
-        struct MintProof: Decodable {
-            let amount: Int64
-            let secret: String
-            let C: String
-            let id: String? // Keyset ID (usually present)
-        }
-        
-        public let proofs: [MintProof]
-        let rawTokenString: String?
-        
-        private enum CodingKeys: String, CodingKey { case proofs, token, tokens }
-        
-        private struct TokenObject: Decodable { let proofs: [MintProof]? }
-        private struct TokenEntry: Decodable { let mint: String?; let proofs: [MintProof] }
-        
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            if let direct = try c.decodeIfPresent([MintProof].self, forKey: .proofs) {
-                self.proofs = direct; self.rawTokenString = nil; return
-            }
-            if c.contains(.token) {
-                if let obj = try? c.decode(TokenObject.self, forKey: .token), let p = obj.proofs {
-                    self.proofs = p; self.rawTokenString = nil; return
-                }
-                if let arr = try? c.decode([TokenEntry].self, forKey: .token), let first = arr.first {
-                    self.proofs = first.proofs; self.rawTokenString = nil; return
-                }
-                if let tokenString = try? c.decode(String.self, forKey: .token) { // cashuA... string
-                    self.proofs = []; self.rawTokenString = tokenString; return
-                }
-            }
-            if let arr = try? c.decode([TokenEntry].self, forKey: .tokens), let first = arr.first {
-                self.proofs = first.proofs; self.rawTokenString = nil; return
-            }
-            throw DecodingError.keyNotFound(CodingKeys.proofs, .init(codingPath: decoder.codingPath, debugDescription: "No proofs in response"))
-        }
-    }
-    
     struct MeltQuoteResponse: Decodable {
         let quote: String?
         let id: String?
@@ -242,45 +183,6 @@ public struct RealMintAPI: MintAPI, Sendable {
         }
     }
 
-    public func checkQuoteStatus(mint: MintURL, invoice: String) async throws -> QuoteStatus {
-        // Common: GET /v1/mint/quote/bolt11/status?invoice=...
-        do {
-            let s: StatusResponse = try await getJSON(StatusResponse.self, base: mint, path: "/v1/mint/quote/bolt11/status", query: ["invoice": invoice])
-            return s.paid ? .paid : .pending
-        } catch {
-            cocoLog("RealMintAPI status check error:", error)
-            throw error
-        }
-    }
-    
-    public func checkQuoteStatus(quoteId: String) async throws -> QuoteStatus {
-        do {
-            let s: StatusResponse = try await getJSON(
-                StatusResponse.self,
-                path: "/v1/mint/quote/bolt11/\(quoteId)"
-            )
-            return s.paid ? .paid : .pending
-        } catch {
-            do {
-                let s: StatusResponse = try await getJSON(
-                    StatusResponse.self,
-                    path: "/v1/mint/quote/\(quoteId)/bolt11"
-                )
-                return s.paid ? .paid : .pending
-            } catch {
-                do {
-                    let s: StatusResponse = try await getJSON(
-                        StatusResponse.self,
-                        path: "/v1/mint/quote/bolt11/status/\(quoteId)"
-                    )
-                    return s.paid ? .paid : .pending
-                } catch {
-                    throw CashuError.network("Could not check status for quote id \(quoteId): \(error)")
-                }
-            }
-        }
-    }
-    
     public func checkMintQuote(mint: MintURL, quoteId: String) async throws -> MintQuoteState {
         do {
             let r: MintQuoteStateResponse = try await getJSON(MintQuoteStateResponse.self, base: mint, path: "/v1/mint/quote/bolt11/\(quoteId)")
@@ -292,30 +194,7 @@ public struct RealMintAPI: MintAPI, Sendable {
         }
     }
 
-    public func requestTokens(mint: MintURL, for invoice: String) async throws -> [Proof] {
-        do {
-            let r: MintTokenResponse = try await postJSON(MintTokenResponse.self, base: mint, path: "/v1/mint", body: ["invoice": invoice])
-            return r.proofs.map { Proof(amount: $0.amount, mint: mint, secret: Data(hex: $0.secret) ?? Data(), C: $0.C, keysetId: $0.id ?? "") }
-        } catch {
-            do {
-                let r2: MintTokenResponse = try await postJSON(MintTokenResponse.self, base: mint, path: "/v1/mint", body: ["payment_request": invoice])
-                return r2.proofs.map { Proof(amount: $0.amount, mint: mint, secret: Data(hex: $0.secret) ?? Data(), C: $0.C, keysetId: $0.id ?? "") }
-            } catch {
-                throw error
-            }
-        }
-    }
     
-    
-    // Note: We pass the full blindedMessages here because we need the 'secret' and 'r'
-    // stored inside them to construct the final Proofs after the network call returns.
-    // In RealMintAPI.swift
-
-    // Update return type to [String] (List of hex signatures)
-    // In RealMintAPI.swift
-
-    // In RealMintAPI.swift
-
     public func requestTokens(quoteId: String, blindedMessages: [BlindedOutput], mint: MintURL) async throws -> [BlindSignatureDTO] {
         
         // 1. Prepare Payload
@@ -347,7 +226,6 @@ public struct RealMintAPI: MintAPI, Sendable {
             BlindSignatureDTO(
                 amount: signature.amount,
                 C_: signature.C_,
-                // FIX: Pass the ID from the mint response
                 // This ensures unblind() uses the correct keyset ID (00b4ec...)
                 id: signature.id,
                 dleq: signature.dleq
@@ -545,63 +423,6 @@ public struct RealMintAPI: MintAPI, Sendable {
         return data
     }
     
-    // Parse a string token like "cashuA..." into proofs
-    private func parseCashuTokenString(_ token: String, mintURL: MintURL) -> [Proof]? {
-        // Expect prefix "cashu" + version (e.g., 'A') followed by base64url payload
-        guard token.lowercased().hasPrefix("cashu"), token.count > 6 else { return nil }
-        let idx = token.index(token.startIndex, offsetBy: 6) // skip "cashu" + version char
-        let b64url = String(token[idx...])
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        let padded: String = {
-            let rem = b64url.count % 4
-            return rem == 0 ? b64url : b64url + String(repeating: "=", count: 4 - rem)
-        }()
-        guard let data = Data(base64Encoded: padded) else { return nil }
-        struct TokenRoot: Decodable {
-            struct Entry: Decodable {
-                let mint: String?
-                let proofs: [MintTokenResponse.MintProof] }
-            let token: [Entry]
-        }
-        guard let root = try? JSONDecoder().decode(TokenRoot.self, from: data), let first = root.token.first else { return nil }
-        return first.proofs.map {
-                Proof(
-                    amount: $0.amount,
-                    mint: mintURL,
-                    // FIX: Treat secret as UTF8 String, NOT Hex.
-                    secret: $0.secret.data(using: .utf8) ?? Data(),
-                    C: $0.C,
-                    keysetId: $0.id ?? ""
-                )
-            }
-    }
-    
-    // Models for NUT-04 execution
-    public struct BlindedMessageDTO: Encodable {
-        let amount: Int64
-        let B_: String   // blinded message
-        public init(amount: Int64, B_: String) {
-            self.amount = amount
-            self.B_ = B_
-        }
-    }
-    
-    private struct MintExecRequest: Encodable {
-        let quote: String
-        let outputs: [BlindedMessageDTO]
-    }
-    
-    public struct MintExecResponse: Decodable {
-        // NUT-04 calls these "signatures"; some older mints say "promises"
-        public struct BlindSig: Decodable { let amount: Int64; let C_: String?; let C: String? }
-        
-        let signatures: [BlindSig]?
-        let promises: [BlindSig]?
-        
-        var all: [BlindSig] { signatures ?? promises ?? [] }
-    }
-    
     // MARK: - Keys (NUT-01) for blinding
     
     struct KeysResponse: Decodable {
@@ -610,6 +431,7 @@ public struct RealMintAPI: MintAPI, Sendable {
             let unit: String?
             let keys: [String:String]
             let input_fee_ppk: Int64?
+            let final_expiry: Int64?
         }
         let keys: [String:String]?
         let keysets: [KeysetEntry]?
@@ -622,20 +444,20 @@ public struct RealMintAPI: MintAPI, Sendable {
             let unit: String?
             let active: Bool?
             let input_fee_ppk: Int64?
+            let final_expiry: Int64?
         }
         let keysets: [KeysetInfo]
     }
-    
-    /// NUT-02: reject a keyset whose claimed version-00 ID does not match the ID
-    /// recomputed from its keys. A mismatch means the mint is serving keys that do
-    /// not belong to the advertised keyset — e.g. per-user keys for tagging.
-    /// Validation runs over the RAW key map exactly as served (see
-    /// `Keyset.deriveV00Id(rawKeys:)` — the parsed map drops the 2^63 denomination
-    /// that overflows Int64, which would wrongly reject honest 64-key mints).
-    private func validated(_ keyset: Keyset, rawKeys: [String: String]) throws -> Keyset {
-        guard Keyset.isValidV00Id(keyset.id, rawKeys: rawKeys) else {
-            throw CashuError.protocolError("Keyset ID '\(keyset.id)' does not match its keys (NUT-02) — refusing keyset from \(baseURL.host ?? baseURL.absoluteString)")
-        }
+
+    /// NUT-02: reject a keyset whose ID does not match the ID recomputed from
+    /// what the mint served (see `Keyset.verifyId`). Validation runs over the
+    /// RAW key map exactly as served: the parsed map drops the 2^63
+    /// denomination that overflows Int64, which would wrongly reject honest
+    /// 64-key mints.
+    private func validated(_ keyset: Keyset, rawKeys: [String: String], unit: String?,
+                           finalExpiry: Int64?) throws -> Keyset {
+        try Keyset.verifyId(keyset.id, rawKeys: rawKeys, unit: unit,
+                            inputFeePPK: keyset.inputFeePPK, finalExpiry: finalExpiry)
         return keyset
     }
 
@@ -674,7 +496,10 @@ public struct RealMintAPI: MintAPI, Sendable {
                 throw CashuError.protocolError("Mint keyset has no ID and one could not be derived from its keys")
             }
             let fee = ks.input_fee_ppk ?? feeInfo?[keysetId] ?? 0
-            return try validated(Keyset(id: keysetId, keys: map, inputFeePPK: fee), rawKeys: raw)
+            let known = infoById[keysetId]
+            return try validated(Keyset(id: keysetId, keys: map, inputFeePPK: fee), rawKeys: raw,
+                                 unit: ks.unit ?? known?.unit,
+                                 finalExpiry: ks.final_expiry ?? known?.final_expiry)
         }
         if let raw = r.keys {
             var map: [Int64:String] = [:]
@@ -705,60 +530,9 @@ public struct RealMintAPI: MintAPI, Sendable {
         throw CashuError.protocolError("Mint /v1/keys did not contain a usable keyset")
     }
     
-    /// Fetch keyset fee info from /v1/keysets (NUT-02)
-    public func fetchKeysetFeeInfo() async throws -> [String: Int64] {
-        let r: KeysetsInfoResponse = try await getJSON(KeysetsInfoResponse.self, path: "/v1/keysets")
-        var feeMap: [String: Int64] = [:]
-        for ks in r.keysets {
-            feeMap[ks.id] = ks.input_fee_ppk ?? 0
-        }
-        return feeMap
-    }
-    
-    /// Check the fee for a specific number of inputs at this mint
-    public func checkFees(forInputCount numInputs: Int) async throws -> Int64 {
-        let keyset = try await fetchKeyset()
-        return keyset.calculateFee(forInputCount: numInputs)
-    }
-    
     public func fetchKeyset(mint: URL) async throws -> Keyset {
         let tempApi = RealMintAPI(baseURL: mint)
         return try await tempApi.fetchKeyset()
-    }
-    
-    /// Execute a PAID mint quote by submitting blinded outputs.
-    /// Returns the raw blind signatures; you must unblind to create Proofs.
-    private func executeMint(quoteId: String, outputs: [BlindedMessageDTO]) async throws -> [BlindSignatureDTO] {
-        // Cashu.cz requires the keyset id as `id` on each output
-        let keyset = try await fetchKeyset()
-        let kid = keyset.id
-        let path = "/v1/mint/bolt11"
-        let payload: [String: Any] = [
-            "quote": quoteId,
-            "outputs": outputs.map { out in
-                [
-                    "id": kid,              // <-- keyset id, same for all outputs
-                    "amount": out.amount,
-                    "B_": out.B_
-                ]
-            }
-        ]
-        struct MintExecResponse: Decodable {
-            struct BlindSig: Decodable {
-                let id: String?
-                let amount: Int64
-                let C_: String
-                // let dleq: ... (if present)
-            }
-            let signatures: [BlindSig]
-        }
-        
-        let response: MintExecResponse = try await postJSON(MintExecResponse.self,
-                                                            path: path,
-                                                            anyBody: payload)
-        return response.signatures.map { sig in
-            BlindSignatureDTO(amount: sig.amount, C_: sig.C_, C: nil)
-        }
     }
     
     public func swap(mint: MintURL, inputs: [Proof], outputs: [BlindedOutput]) async throws -> [BlindSignatureDTO] {
@@ -817,41 +591,6 @@ public struct RealMintAPI: MintAPI, Sendable {
         }
     }
     
-    /// Public helper to execute the minting step manually (NUT-04)
-    /// Used by MintCoordinator's fallback flow.
-    // In RealMintAPI.swift
-    
-    /// Public helper to execute the minting step (NUT-04)
-    public func mint(quoteId: String, outputs: [BlindedOutput]) async throws -> [BlindSignatureDTO] {
-        let keyset = try await fetchKeyset()
-        
-        let payload: [String: Any] = [
-            "quote": quoteId,
-            "outputs": outputs.map { out in
-                ["id": keyset.id, "amount": out.amount, "B_": out.B_]
-            }
-        ]
-        
-        // 1. Define Internal Structure for Decoding
-        struct MintResponse: Decodable {
-            struct BlindSig: Decodable {
-                let amount: Int64
-                let C_: String
-                let id: String?
-                let dleq: DLEQProof?
-            }
-            let signatures: [BlindSig]
-        }
-
-        // 2. Request & Decode Internal Structure
-        let response = try await postJSON(MintResponse.self, path: "/v1/mint/bolt11", anyBody: payload)
-
-        // 3. CRITICAL FIX: Convert Internal 'BlindSig' -> Public 'BlindSignatureDTO'
-        return response.signatures.map { sig in
-            BlindSignatureDTO(amount: sig.amount, C_: sig.C_, C: nil, id: sig.id, dleq: sig.dleq)
-        }
-    }
-
     public func restore(mint: URL, outputs: [BlindedOutput]) async throws -> (outputs: [BlindedOutput], promises: [BlindSignatureDTO]) {
         // Endpoint: POST /v1/restore
         let url = mint.appendingPathComponent("v1/restore")
@@ -926,8 +665,6 @@ public struct RealMintAPI: MintAPI, Sendable {
         return decoded.states
     }
     
-    // In RealMintAPI.swift
-    
     public func fetchKeysetIds(mint: URL) async throws -> [String] {
         // Try the standard V1 endpoint for all keysets
         struct KeysetsResponse: Decodable {
@@ -983,7 +720,10 @@ public struct RealMintAPI: MintAPI, Sendable {
         struct KeysResponse: Decodable {
             struct KeysetInfo: Decodable {
                 let id: String
+                let unit: String?
                 let keys: [String: String]
+                let input_fee_ppk: Int64?
+                let final_expiry: Int64?
             }
             let keysets: [KeysetInfo]
         }
@@ -1000,7 +740,20 @@ public struct RealMintAPI: MintAPI, Sendable {
             if let amt = Int64(k) { map[amt] = v }
         }
 
-        return try validated(Keyset(id: ks.id, keys: map), rawKeys: ks.keys)
+        // A version-01 ID also covers the fee rate and the expiry, which
+        // `/v1/keys/{id}` may leave out; `/v1/keysets` has them.
+        var fee = ks.input_fee_ppk
+        var expiry = ks.final_expiry
+        var unit = ks.unit
+        if ks.id.lowercased().hasPrefix("01"), fee == nil || unit == nil || expiry == nil,
+           let info = try? await RealMintAPI(baseURL: mint).getJSON(KeysetsInfoResponse.self, path: "/v1/keysets"),
+           let known = info.keysets.first(where: { $0.id == ks.id }) {
+            fee = fee ?? known.input_fee_ppk
+            expiry = expiry ?? known.final_expiry
+            unit = unit ?? known.unit
+        }
+        return try validated(Keyset(id: ks.id, keys: map, inputFeePPK: fee ?? 0), rawKeys: ks.keys,
+                             unit: unit, finalExpiry: expiry)
     }
 }
 

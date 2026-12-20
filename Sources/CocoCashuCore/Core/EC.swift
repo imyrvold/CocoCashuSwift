@@ -1,6 +1,6 @@
 import Foundation
 import CryptoKit
-import secp256k1_bindings
+import libsecp256k1
 
 // Minimal secp256k1 helpers built directly on the C bindings.
 // These cover: parsing/serializing pubkeys, scalar->pubkey (h*G),

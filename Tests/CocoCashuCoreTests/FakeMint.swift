@@ -232,8 +232,6 @@ actor FakeMint: MintAPI {
         return keyset
     }
 
-    func checkFees(forInputCount numInputs: Int) async throws -> Int64 { fee(forInputs: numInputs) }
-
     // MARK: MintAPI — deposit (NUT-04)
 
     func requestMintQuote(mint: MintURL, amount: Int64) async throws -> (invoice: String, expiresAt: Date?, quoteId: String?) {
@@ -248,14 +246,6 @@ actor FakeMint: MintAPI {
         _ = try begin(.checkMint)
         guard let quote = mintQuotes[quoteId] else { throw rejected(20000, "quote not found") }
         return quote.issued ? .issued : (quote.paid ? .paid : .unpaid)
-    }
-
-    func checkQuoteStatus(mint: MintURL, invoice: String) async throws -> QuoteStatus {
-        mintQuotes.values.first { $0.invoice == invoice }?.paid == true ? .paid : .pending
-    }
-
-    func requestTokens(mint: MintURL, for invoice: String) async throws -> [Proof] {
-        throw rejected(0, "legacy invoice-only minting is not supported")
     }
 
     func requestTokens(quoteId: String, blindedMessages: [BlindedOutput], mint: MintURL) async throws -> [BlindSignatureDTO] {

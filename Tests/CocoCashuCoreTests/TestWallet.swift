@@ -52,7 +52,6 @@ extension XCTestCase {
         let manager = CashuManager(
             proofRepo: proofRepo ?? InMemoryProofRepository(),
             mintRepo: InMemoryMintRepository(),
-            quoteRepo: InMemoryQuoteRepository(),
             counterRepo: counterRepo,
             api: fake,
             blinding: engine,

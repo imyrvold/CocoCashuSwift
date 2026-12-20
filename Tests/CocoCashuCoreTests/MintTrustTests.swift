@@ -54,6 +54,55 @@ final class MintTrustTests: XCTestCase {
         await assertThrows(try await wallet.manager.blinding.unblind(signatures: wrong, for: outputs, mint: wallet.url)) { _ in }
     }
 
+    func testSignatureCountIsChecked() async throws {
+        let wallet = try makeWallet()
+        let (outputs, signatures) = try await signedOutputs(wallet, parts: [8, 2])
+
+        // More signatures than outputs: nothing to pair the extra one with.
+        await assertThrows(try await wallet.manager.blinding.unblind(signatures: signatures + [signatures[0]], for: outputs, mint: wallet.url)) { _ in }
+        await assertThrows(try await wallet.manager.blinding.unblind(signatures: signatures, for: [], mint: wallet.url)) { _ in }
+
+        // Fewer is allowed (melt change): the ones returned pair up in order.
+        let first = try await wallet.manager.blinding.unblind(signatures: [signatures[0]], for: outputs, mint: wallet.url)
+        XCTAssertEqual(first.map(\.amount), [8])
+        let none = try await wallet.manager.blinding.unblind(signatures: [], for: outputs, mint: wallet.url)
+        XCTAssertTrue(none.isEmpty)
+    }
+
+    /// The mint rotated its keyset between the request and the moment its
+    /// signatures are unblinded (a lost reply recovered after a restart, say).
+    /// The signatures belong to the OLD keyset and must be unblinded with its
+    /// keys, not with the keys the mint serves now.
+    func testSignaturesAreUnblindedWithTheirOwnKeysetAfterARotation() async throws {
+        let wallet = try makeWallet()
+        let (outputs, signatures) = try await signedOutputs(wallet, parts: [8])
+        let old = try await wallet.mint.fetchKeyset(mint: wallet.url)
+        // What the mint serves now: another keyset, with other keys.
+        var otherKeys = old.keys
+        otherKeys[8] = old.keys[4]
+        let rotated = Keyset(id: "00ffffffffffffff", keys: otherKeys)
+        XCTAssertNotEqual(old.keys[8], rotated.keys[8])
+
+        // A new engine, as after a restart: nothing cached.
+        let withLookup = CocoBlindingEngine(
+            seed: Data(repeating: 7, count: 64), counterRepo: InMemoryCounterRepository(),
+            fetchKeyset: { _ in rotated },
+            fetchKeysetById: { _, id in
+                guard id == old.id else { throw CashuError.protocolError("unknown keyset") }
+                return old
+            })
+        let proofs = try await withLookup.unblind(signatures: signatures, for: outputs, mint: wallet.url)
+        XCTAssertEqual(proofs.map(\.amount), [8])
+        XCTAssertEqual(proofs.first?.keysetId, old.id)
+
+        // Without a way to get the old keys it refuses, rather than unblind
+        // with the wrong ones.
+        let withoutLookup = CocoBlindingEngine(
+            seed: Data(repeating: 7, count: 64), counterRepo: InMemoryCounterRepository(),
+            fetchKeyset: { _ in rotated })
+        await assertThrows(try await withoutLookup.unblind(signatures: signatures, for: outputs, mint: wallet.url)) { _ in }
+    }
+
     // MARK: Fees and amounts (2.7)
 
     func testAbsurdFeeRateDoesNotOverflow() {
@@ -94,11 +143,12 @@ final class MintTrustTests: XCTestCase {
     // MARK: Units (2.4)
 
     func testOnlyASatKeysetIsChosen() {
-        XCTAssertEqual(Keyset.chooseSatKeyset([("a", "usd", true), ("b", "sat", true)]), 1)
-        XCTAssertEqual(Keyset.chooseSatKeyset([("a", "sat", false), ("b", "SAT", true)]), 1, "the active one")
-        XCTAssertEqual(Keyset.chooseSatKeyset([("a", nil, nil)]), 0, "no unit given means sats")
-        XCTAssertEqual(Keyset.chooseSatKeyset([("a", "sat", nil), ("b", "sat", nil)]), 0)
-        XCTAssertNil(Keyset.chooseSatKeyset([("a", "usd", true), ("b", "eur", true)]))
+        let a = "00aaaaaaaaaaaaaa", b = "00bbbbbbbbbbbbbb"
+        XCTAssertEqual(Keyset.chooseSatKeyset([(a, "usd", true), (b, "sat", true)]), 1)
+        XCTAssertEqual(Keyset.chooseSatKeyset([(a, "sat", false), (b, "SAT", true)]), 1, "the active one")
+        XCTAssertEqual(Keyset.chooseSatKeyset([(a, nil, nil)]), 0, "no unit given means sats")
+        XCTAssertEqual(Keyset.chooseSatKeyset([(a, "sat", nil), (b, "sat", nil)]), 0)
+        XCTAssertNil(Keyset.chooseSatKeyset([(a, "usd", true), (b, "eur", true)]))
         XCTAssertNil(Keyset.chooseSatKeyset([]))
     }
 
