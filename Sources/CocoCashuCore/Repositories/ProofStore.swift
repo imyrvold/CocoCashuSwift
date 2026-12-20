@@ -22,21 +22,29 @@ import Foundation
 struct ProofStore {
     private(set) var byC: [String: Proof] = [:]
 
+    /// Every proof is stored under the canonical spelling of its mint URL, so
+    /// one mint written two ways cannot become two balances. Proofs loaded from
+    /// an older file are brought into line here.
     init(_ proofs: [Proof] = []) {
-        for p in proofs { byC[p.C] = p }
+        for p in proofs { byC[p.C] = Self.canonical(p) }
+    }
+
+    private static func canonical(_ proof: Proof) -> Proof {
+        var p = proof
+        p.mint = MintSelection.canonical(proof.mint)
+        return p
     }
 
     private static func sameMint(_ a: URL, _ b: URL) -> Bool {
-        a.absoluteString.trimmingCharacters(in: .init(charactersIn: "/"))
-            == b.absoluteString.trimmingCharacters(in: .init(charactersIn: "/"))
+        MintSelection.canonical(a) == MintSelection.canonical(b)
     }
 
     mutating func insert(_ proof: Proof) {
-        byC[proof.C] = proof
+        byC[proof.C] = Self.canonical(proof)
     }
 
     mutating func insertMany(_ proofs: [Proof]) {
-        for p in proofs {
+        for p in proofs.map(Self.canonical) {
             if var existing = byC[p.C] {
                 // Known proof: refresh metadata. Revive it only from `spent`
                 // (a restore found the mint still considers it unspent). A proof

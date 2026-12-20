@@ -37,7 +37,7 @@ public final class ObservableWallet {
             self.transactions = await manager.history.fetchAll()
     case .proofsUpdated(let mint):
       if let arr = try? await manager.proofService.availableProofs(mint: mint) {
-        proofsByMint[mint.absoluteString] = arr
+        proofsByMint[MintSelection.canonical(mint).absoluteString] = arr
       }
       // Persistence is owned by a single writer at the composition root
       // (CashuBootstrap.saveWallet), which writes from the repository source of
@@ -73,7 +73,7 @@ public final class ObservableWallet {
             
             for proof in allProofs {
                 // We use absoluteString to group them in the UI
-                let urlString = proof.mint.absoluteString
+                let urlString = MintSelection.canonical(proof.mint).absoluteString
                 newMap[urlString, default: []].append(proof)
             }
             
@@ -105,7 +105,7 @@ public final class ObservableWallet {
 
     public func refresh(mint: URL) async {
       if let arr = try? await manager.proofService.availableProofs(mint: mint) {
-        proofsByMint[mint.absoluteString] = arr
+        proofsByMint[MintSelection.canonical(mint).absoluteString] = arr
       }
     }
 }

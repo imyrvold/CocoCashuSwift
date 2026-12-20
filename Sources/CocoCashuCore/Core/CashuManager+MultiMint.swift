@@ -17,6 +17,19 @@ public enum MintSelection {
         url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
     }
 
+    /// The one spelling of a mint URL that the wallet stores: scheme and host
+    /// in lower case, no trailing slash. The path keeps its case (some mints
+    /// live under a case-sensitive path). Applied wherever a mint URL enters
+    /// the wallet, so `https://Mint.Example/` and `https://mint.example` are
+    /// one mint everywhere: one balance, one registry entry.
+    public static func canonical(_ url: URL) -> URL {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        parts.scheme = parts.scheme?.lowercased()
+        parts.host = parts.host?.lowercased()
+        while parts.path.hasSuffix("/") { parts.path.removeLast() }
+        return parts.url ?? url
+    }
+
     /// Deduplicate a list of mint URLs, preserving first-seen order.
     public static func dedupe(_ urls: [URL]) -> [URL] {
         var seen = Set<String>()
@@ -40,7 +53,15 @@ public extension CashuManager {
     /// (scan-all, reconcile-all) can find it later even when no proofs are
     /// currently stored there.
     func registerMint(_ url: URL) async {
-        try? await mintRepo.upsert(Mint(base: url))
+        try? await mintRepo.upsert(Mint(base: MintSelection.canonical(url)))
+    }
+
+    /// Whether the wallet has dealt with this mint before: it is in the
+    /// registry or holds proofs. Used to ask before accepting ecash from a
+    /// mint the user has never chosen to trust.
+    func hasUsedMint(_ url: URL) async -> Bool {
+        let key = MintSelection.key(url)
+        return await knownMints().contains { MintSelection.key($0) == key }
     }
 
     /// Every mint worth operating on: the registry plus any mint that stored

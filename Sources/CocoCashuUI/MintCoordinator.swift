@@ -20,12 +20,40 @@ public final class MintCoordinator {
 
     // MARK: - Receive (Swap) Logic
 
+    /// What a token says about itself, read without contacting any mint.
+    public struct TokenSummary: Sendable {
+        public let mint: URL
+        public let amount: Int64
+    }
+
+    /// Read a token's mint and face value without receiving it, so the user can
+    /// be asked before ecash from an unfamiliar mint is accepted. Throws for
+    /// anything `receive` would refuse to parse.
+    public func summary(ofToken token: String) throws -> TokenSummary {
+        let (proofs, mintUrl) = try parseToken(token)
+        var total: Int64 = 0
+        for p in proofs {
+            guard p.amount > 0 else { throw CashuError.invalidToken }
+            let (sum, overflow) = total.addingReportingOverflow(p.amount)
+            guard !overflow else { throw CashuError.invalidToken }
+            total = sum
+        }
+        return TokenSummary(mint: MintSelection.canonical(mintUrl), amount: total)
+    }
+
     public func receive(token: String) async throws {
         cocoLog("📥 RECEIVE: Processing token...")
         
         // 1. Parse the Token
         // We decode the string to get the proofs and the Mint URL.
-        let (proofs, mintUrl) = try parseToken(token)
+        let (parsedProofs, parsedMint) = try parseToken(token)
+        // One spelling per mint from here on (see `MintSelection.canonical`).
+        let mintUrl = MintSelection.canonical(parsedMint)
+        let proofs = parsedProofs.map { proof -> Proof in
+            var p = proof
+            p.mint = mintUrl
+            return p
+        }
 
         // Every proof amount must be positive, and the total must not overflow —
         // a crafted token with a negative or Int64.max amount would otherwise
