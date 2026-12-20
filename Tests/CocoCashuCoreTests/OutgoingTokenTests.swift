@@ -1,5 +1,6 @@
 import XCTest
 @testable import CocoCashuCore
+@testable import CocoCashuTestSupport
 
 /// A created token is the only handle on its money until it is handed over, so
 /// it has to be on disk before `createToken` returns.

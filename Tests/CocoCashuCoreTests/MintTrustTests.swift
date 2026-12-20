@@ -1,5 +1,6 @@
 import XCTest
 @testable import CocoCashuCore
+@testable import CocoCashuTestSupport
 
 /// What the mint sends back is checked, not assumed: signatures, fee rates,
 /// units and the change from a payment.

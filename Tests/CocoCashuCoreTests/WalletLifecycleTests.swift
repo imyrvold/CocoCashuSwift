@@ -1,5 +1,6 @@
 import XCTest
 @testable import CocoCashuCore
+@testable import CocoCashuTestSupport
 
 /// Closing a wallet for good, and adding and removing mints.
 final class WalletLifecycleTests: XCTestCase {
@@ -63,6 +64,32 @@ final class WalletLifecycleTests: XCTestCase {
         XCTAssertFalse(wallet.manager.storageGate.isClosed)
         wallet.manager.close()
         XCTAssertTrue(wallet.manager.storageGate.isClosed)
+    }
+
+    // MARK: Demo wallet
+
+    /// The wallet an app's UI tests run on: funded, and able to deposit, send
+    /// and pay without anything outside the process.
+    func testDemoWalletWorksEndToEnd() async throws {
+        let (manager, _) = try await DemoWallet.make(funded: 1000)
+        func balance() async throws -> Int64 {
+            try await manager.proofService.getUnspent(mint: DemoWallet.mintURL).map(\.amount).reduce(0, +)
+        }
+        var total = try await balance()
+        XCTAssertEqual(total, 1000)
+
+        let deposit = try await manager.deposits.create(amount: 21, mint: DemoWallet.mintURL)
+        let outcome = try await manager.deposits.checkAndMint(quoteId: deposit.quoteId)
+        guard case .completed = outcome else { return XCTFail("deposit not paid automatically: \(outcome)") }
+
+        let token = try await manager.mintService.createToken(amount: 10, from: DemoWallet.mintURL, tokenVersion: .v4)
+        total = try await balance()
+        XCTAssertEqual(total, 1011)
+        try await manager.receive(token: token)
+
+        _ = try await manager.mintService.spend(amount: 10, from: DemoWallet.mintURL, to: "lnbc100n1demo")
+        total = try await balance()
+        XCTAssertEqual(total, 1021 - 10 - 1, "10 paid, 1 fee, the rest of the reserve returned")
     }
 
     // MARK: Recovery phrase

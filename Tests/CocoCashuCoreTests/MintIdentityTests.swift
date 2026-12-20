@@ -1,5 +1,6 @@
 import XCTest
 @testable import CocoCashuCore
+@testable import CocoCashuTestSupport
 
 /// One mint written two ways is one mint.
 final class MintIdentityTests: XCTestCase {

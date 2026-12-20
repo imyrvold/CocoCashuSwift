@@ -1,5 +1,6 @@
 import XCTest
 @testable import CocoCashuCore
+@testable import CocoCashuTestSupport
 
 /// A wallet wired to a `FakeMint`, with in-memory storage unless told otherwise.
 struct TestWallet {

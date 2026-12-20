@@ -9,6 +9,9 @@ let package = Package(
   products: [
     .library(name: "CocoCashuCore", targets: ["CocoCashuCore"]),
     .library(name: "CocoCashuUI", targets: ["CocoCashuUI"]),
+    // An in-memory mint and a wallet on it, for tests and for running an app
+    // without a real mint. Empty in release builds.
+    .library(name: "CocoCashuTestSupport", targets: ["CocoCashuTestSupport"]),
   ],
   dependencies: [
     .package(url: "https://github.com/GigaBitcoin/secp256k1.swift", exact: "0.25.1"),
@@ -27,10 +30,12 @@ let package = Package(
       ]
     ),
     .target(name: "CocoCashuUI", dependencies: ["CocoCashuCore"]),
+    .target(name: "CocoCashuTestSupport", dependencies: ["CocoCashuCore"]),
     .testTarget(
       name: "CocoCashuCoreTests",
       dependencies: [
         "CocoCashuCore",
+        "CocoCashuTestSupport",
         // Needed to turn the official NUT-13 test-vector mnemonic into a seed.
         .product(name: "BIP39", package: "BIP39")
       ]

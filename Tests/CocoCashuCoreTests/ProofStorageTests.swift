@@ -1,5 +1,6 @@
 import XCTest
 @testable import CocoCashuCore
+@testable import CocoCashuTestSupport
 
 /// Proof bookkeeping (who may spend what, and when) and the wallet files that
 /// must never be mistaken for empty.

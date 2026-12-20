@@ -1,5 +1,6 @@
 import XCTest
 @testable import CocoCashuCore
+@testable import CocoCashuTestSupport
 
 /// End-to-end tests of the paths that move money — send, pay, restore — run
 /// against `FakeMint`, with the failures that matter injected: the mint

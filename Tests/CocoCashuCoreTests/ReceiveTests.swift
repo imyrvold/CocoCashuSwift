@@ -1,5 +1,6 @@
 import XCTest
 @testable import CocoCashuCore
+@testable import CocoCashuTestSupport
 
 /// Receiving a token end to end: one wallet creates it, another swaps it in.
 final class ReceiveTests: XCTestCase {

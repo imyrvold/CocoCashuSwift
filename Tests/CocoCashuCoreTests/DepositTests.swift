@@ -1,5 +1,6 @@
 import XCTest
 @testable import CocoCashuCore
+@testable import CocoCashuTestSupport
 
 /// Lightning deposits: the invoice must stay claimable across restarts, slow
 /// payments, lost replies and repeated checks.

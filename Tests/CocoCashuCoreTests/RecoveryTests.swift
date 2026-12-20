@@ -1,5 +1,6 @@
 import XCTest
 @testable import CocoCashuCore
+@testable import CocoCashuTestSupport
 
 /// Requests whose reply never arrived are finished by reconciliation: the mint
 /// is asked for the signatures over exactly the outputs that were sent.

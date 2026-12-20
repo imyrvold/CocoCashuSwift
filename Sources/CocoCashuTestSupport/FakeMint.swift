@@ -1,7 +1,12 @@
+// Compiled in debug builds only: it reaches into CocoCashuCore's internals
+// (`@testable`), which a release build does not allow, and a shipping app has
+// no use for a mint that signs with publicly known keys.
+#if DEBUG
 import Foundation
 @testable import CocoCashuCore
 
-/// An in-memory Cashu mint for tests.
+/// An in-memory Cashu mint for tests, and for running the app without a real
+/// mint (UI tests).
 ///
 /// It does the real cryptography — one secp256k1 signing key per denomination,
 /// blind signatures `C_ = k·B_`, and proof verification `C == k·hash_to_curve(secret)`
@@ -13,7 +18,7 @@ import Foundation
 /// Faults can be queued per operation to reproduce the situations the wallet's
 /// fund-safety logic exists for: the request never arriving, the mint refusing it,
 /// and — the important one — the mint EXECUTING the request while the reply is lost.
-actor FakeMint: MintAPI {
+public actor FakeMint: MintAPI {
 
     // MARK: Fault injection
 
@@ -86,11 +91,11 @@ actor FakeMint: MintAPI {
     var feeReserve: Int64 = 2
     var meltOutcome: MeltOutcome = .paid(actualFee: 2)
 
-    func setInputFeePPK(_ value: Int64) { inputFeePPK = value }
-    func setFeeReserve(_ value: Int64) { feeReserve = value }
+    public func setInputFeePPK(_ value: Int64) { inputFeePPK = value }
+    public func setFeeReserve(_ value: Int64) { feeReserve = value }
     func setMeltOutcome(_ outcome: MeltOutcome) { meltOutcome = outcome }
 
-    init() throws {
+    public init() throws {
         var priv: [Int64: Data] = [:]
         var pub: [Int64: String] = [:]
         var raw: [String: String] = [:]
@@ -189,7 +194,12 @@ actor FakeMint: MintAPI {
     // MARK: Test helpers
 
     /// Mark a mint quote paid, as if the Lightning invoice had been settled.
-    func payMintQuote(_ quoteId: String) { mintQuotes[quoteId]?.paid = true }
+    public func payMintQuote(_ quoteId: String) { mintQuotes[quoteId]?.paid = true }
+
+    /// When set, every new deposit invoice counts as paid at once, as at a
+    /// test mint. For running the app against this mint with nobody to pay.
+    public func setAutoPay(_ on: Bool) { autoPay = on }
+    private var autoPay = false
 
     /// Spend proofs out from under the wallet (as if another device spent them).
     func forceSpend(_ proofs: [Proof]) throws {
@@ -211,44 +221,44 @@ actor FakeMint: MintAPI {
 
     // MARK: MintAPI — keys
 
-    func fetchKeysetIds(mint: URL) async throws -> [String] {
+    public func fetchKeysetIds(mint: URL) async throws -> [String] {
         _ = try begin(.keys)
         return [keysetId]
     }
 
-    func fetchKeyset(mint: URL, id: String) async throws -> Keyset {
+    public func fetchKeyset(mint: URL, id: String) async throws -> Keyset {
         _ = try begin(.keys)
         guard id == keysetId else { throw rejected(12001, "keyset is not known") }
         return keyset
     }
 
-    func fetchKeyset(mint: URL) async throws -> Keyset {
+    public func fetchKeyset(mint: URL) async throws -> Keyset {
         _ = try begin(.keys)
         return keyset
     }
 
-    func fetchKeyset() async throws -> Keyset {
+    public func fetchKeyset() async throws -> Keyset {
         _ = try begin(.keys)
         return keyset
     }
 
     // MARK: MintAPI — deposit (NUT-04)
 
-    func requestMintQuote(mint: MintURL, amount: Int64) async throws -> (invoice: String, expiresAt: Date?, quoteId: String?) {
+    public func requestMintQuote(mint: MintURL, amount: Int64) async throws -> (invoice: String, expiresAt: Date?, quoteId: String?) {
         _ = try begin(.mintQuote)
         let id = "mq-\(mintQuotes.count + 1)"
         let invoice = "lnbc\(amount)n1fake\(id)"
-        mintQuotes[id] = MintQuote(amount: amount, invoice: invoice, paid: false, issued: false)
+        mintQuotes[id] = MintQuote(amount: amount, invoice: invoice, paid: autoPay, issued: false)
         return (invoice, quoteLifetime.map { Date().addingTimeInterval($0) }, id)
     }
 
-    func checkMintQuote(mint: MintURL, quoteId: String) async throws -> MintQuoteState {
+    public func checkMintQuote(mint: MintURL, quoteId: String) async throws -> MintQuoteState {
         _ = try begin(.checkMint)
         guard let quote = mintQuotes[quoteId] else { throw rejected(20000, "quote not found") }
         return quote.issued ? .issued : (quote.paid ? .paid : .unpaid)
     }
 
-    func requestTokens(quoteId: String, blindedMessages: [BlindedOutput], mint: MintURL) async throws -> [BlindSignatureDTO] {
+    public func requestTokens(quoteId: String, blindedMessages: [BlindedOutput], mint: MintURL) async throws -> [BlindSignatureDTO] {
         try await self.mint(quoteId: quoteId, outputs: blindedMessages)
     }
 
@@ -270,7 +280,7 @@ actor FakeMint: MintAPI {
 
     // MARK: MintAPI — swap (NUT-03)
 
-    func swap(mint: MintURL, inputs: [Proof], outputs: [BlindedOutput]) async throws -> [BlindSignatureDTO] {
+    public func swap(mint: MintURL, inputs: [Proof], outputs: [BlindedOutput]) async throws -> [BlindSignatureDTO] {
         let dropReply = try begin(.swap)
         lastSwapInputCount = inputs.count
         try validateInputs(inputs)
@@ -288,7 +298,7 @@ actor FakeMint: MintAPI {
 
     // MARK: MintAPI — melt (NUT-05 / NUT-08)
 
-    func requestMeltQuote(mint: MintURL, amount: Int64, destination: String) async throws -> (quoteId: String, feeReserve: Int64, quotedAmount: Int64?) {
+    public func requestMeltQuote(mint: MintURL, amount: Int64, destination: String) async throws -> (quoteId: String, feeReserve: Int64, quotedAmount: Int64?) {
         _ = try begin(.meltQuote)
         let id = "melt-\(meltQuotes.count + 1)"
         meltQuotes[id] = MeltQuote(amount: amount, state: .unpaid)
@@ -329,7 +339,7 @@ actor FakeMint: MintAPI {
         meltQuotes[quoteId] = quote
     }
 
-    func executeMelt(mint: MintURL, quoteId: String, inputs: [Proof], outputs: [BlindedOutput]) async throws -> (preimage: String, change: [BlindSignatureDTO]?) {
+    public func executeMelt(mint: MintURL, quoteId: String, inputs: [Proof], outputs: [BlindedOutput]) async throws -> (preimage: String, change: [BlindSignatureDTO]?) {
         let dropReply = try begin(.melt)
         lastMeltOutputCount = outputs.count
         guard var quote = meltQuotes[quoteId] else { throw rejected(20000, "quote not found") }
@@ -376,7 +386,7 @@ actor FakeMint: MintAPI {
         }
     }
 
-    func checkMeltQuote(mint: MintURL, quoteId: String) async throws -> (state: MeltState, change: [BlindSignatureDTO]?) {
+    public func checkMeltQuote(mint: MintURL, quoteId: String) async throws -> (state: MeltState, change: [BlindSignatureDTO]?) {
         _ = try begin(.checkMelt)
         guard var quote = meltQuotes[quoteId] else { throw rejected(20000, "quote not found") }
         if quote.state == .pending, let remaining = quote.checksRemaining {
@@ -395,7 +405,7 @@ actor FakeMint: MintAPI {
 
     // MARK: MintAPI — restore (NUT-09) and state check (NUT-07)
 
-    func restore(mint: URL, outputs: [BlindedOutput]) async throws -> (outputs: [BlindedOutput], promises: [BlindSignatureDTO]) {
+    public func restore(mint: URL, outputs: [BlindedOutput]) async throws -> (outputs: [BlindedOutput], promises: [BlindSignatureDTO]) {
         _ = try begin(.restore)
         var echoed: [BlindedOutput] = []
         var promises: [BlindSignatureDTO] = []
@@ -408,7 +418,7 @@ actor FakeMint: MintAPI {
         return (echoed, promises)
     }
 
-    func check(mint: URL, proofs: [ProofDTO]) async throws -> [CheckStateDTO] {
+    public func check(mint: URL, proofs: [ProofDTO]) async throws -> [CheckStateDTO] {
         _ = try begin(.check)
         return try proofs.map { dto in
             let key = try y(Data(dto.secret.utf8))
@@ -418,3 +428,4 @@ actor FakeMint: MintAPI {
         }
     }
 }
+#endif
